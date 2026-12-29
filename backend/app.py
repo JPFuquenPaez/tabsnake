@@ -382,31 +382,37 @@ async def episode_replay(composite_id: str) -> dict:
     sess = await storage.repo.get_session(sess_id)
     if sess is None:
         raise HTTPException(404, "session not found")
+    if not (0 <= board_idx < sess.n_boards):
+        raise HTTPException(
+            400, f"board index {board_idx} out of range (session has {sess.n_boards} boards)"
+        )
     rules = RulesConfig.from_dict(sess.rules_config)
     # Replay the single board: extract that board's moves from applied_actions
     board_moves: list[str | None] = []
     for tick_map in sess.applied_actions:
         m = tick_map.get(str(board_idx))
         board_moves.append(m)
-    # run the replay engine
-    from .snake.engine import GameEngine
+    # Boards are fully independent (per-board seeded RNGs, per-board food),
+    # so replaying the ONE board reproduces its episode exactly — without
+    # the old GameEngine replay, which stepped EVERY board each tick
+    # (forward-only for the others) and made loop termination depend on
+    # boards the caller never asked about.
+    from .snake.engine import Board
+    from .snake.rules import derive_board_seed
 
-    eng = GameEngine(rules, int(sess.seeds.get("session", 0)), sess.n_boards)
+    b = Board(rules, board_idx, derive_board_seed(int(sess.seeds.get("session", 0)), board_idx))
     ticks = []
     for i, mv in enumerate(board_moves):
-        if not eng.any_active():
-            break
-        b = eng.boards[board_idx]
         if not b.alive:
             break
         frame = b.frame()
-        eng.step({board_idx: mv})
+        b.step(mv)
         ticks.append({
             "tick": i,
             "move": mv,
             "frame": frame,
         })
-    final = eng.boards[board_idx].frame()
+    final = b.frame()
     return {
         "episode_id": composite_id,
         "board_index": board_idx,
@@ -427,6 +433,10 @@ async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
     sess = await storage.repo.get_session(sess_id)
     if sess is None:
         raise HTTPException(404, "session not found")
+    if not (0 <= board_idx < sess.n_boards):
+        raise HTTPException(
+            400, f"board index {board_idx} out of range (session has {sess.n_boards} boards)"
+        )
     decisions = await storage.repo.decisions_for_session(sess_id, board_id=board_idx)
     if not decisions or tick >= len(decisions):
         raise HTTPException(404, "no decisions recorded at that tick")
@@ -440,16 +450,18 @@ async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
         raise HTTPException(503, "shap not installed — uv sync --group science")
     # reconstruct the state row for that tick from the replay (deterministic)
     rules = RulesConfig.from_dict(sess.rules_config)
-    from .snake.engine import GameEngine
+    # Boards are independent — replaying the ONE board reproduces its state
+    # exactly (the old GameEngine-based replay stepped every board each tick).
+    from .snake.engine import Board
+    from .snake.rules import derive_board_seed
 
-    eng = GameEngine(rules, int(sess.seeds.get("session", 0)), sess.n_boards)
+    b = Board(rules, board_idx, derive_board_seed(int(sess.seeds.get("session", 0)), board_idx))
     for i, tick_map in enumerate(sess.applied_actions[:tick + 1]):
-        if not eng.any_active():
-            break
         if i == tick:
             break
-        eng.step(tick_map)
-    b = eng.boards[board_idx]
+        if not b.alive:
+            break
+        b.step(tick_map.get(str(board_idx)))
     if not b.alive:
         raise HTTPException(410, "board dead at that tick")
     from .snake.encoder import encode_state, feats_row
