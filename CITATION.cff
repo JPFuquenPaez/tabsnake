@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: tabsnake
+type: software
+authors:
+  - given-names: JP
+    family-names: Fuquen Paez
+repository-code: "https://github.com/JPFuquenPaez/tabsnake"
+abstract: >-
+  A research web app in which TabICLv2, an open tabular foundation model,
+  plays Snake by supervised imitation of a heuristic teacher: each board
+  state is encoded as one lossy 35-feature tabular row, the model returns a
+  typed move decision with class probabilities via in-context learning
+  (KV-cached context, no gradient training), and pure / safety-mask /
+  abstention policies are compared against random, majority, and teacher
+  baselines on fixed-seed suites.
+keywords:
+  - in-context learning
+  - tabular foundation models
+  - TabICL
+  - imitation learning
+  - behavioral cloning
+  - snake
+version: 0.1.0
+date-released: "2026-12-29"
+license: MIT
