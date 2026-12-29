@@ -245,12 +245,17 @@ class GameOrchestrator:
                     continue  # raced with pause/restart — retry next loop
                 t_sim = (time.perf_counter() - t0) * 1000
 
-                # 7. Record decisions + metrics (honest audit).
+                # 7. Record decisions + emit frames, then record ONE tick
+                #    sample covering the full tick path (encode → infer →
+                #    mask → simulate → record/emit). The serialize phase is
+                #    decision recording + frame fanout.
                 t0 = time.perf_counter()
                 self._record_tick(snapshot, decision, decisions)
+                self._emit_frames(frames, decisions, row_feats)
+                t_ser = (time.perf_counter() - t0) * 1000
                 timing = TickPhaseTiming(
                     encode_ms=t_encode, infer_ms=t_infer, mask_ms=t_mask,
-                    simulate_ms=t_sim,
+                    simulate_ms=t_sim, serialize_ms=t_ser,
                 )
                 violated = self.metrics.record_tick(
                     timing, batch_size=len(board_ids),
@@ -266,12 +271,6 @@ class GameOrchestrator:
                         "latency_ms": timing.total_ms,
                         "budget_ms": self.metrics.tick_budget_ms,
                     })
-                self._emit_frames(frames, decisions, row_feats)
-                t_ser = (time.perf_counter() - t0) * 1000
-                timing.serialize_ms = t_ser
-                # re-record with serialize time included
-                self.metrics.tick_totals.push(timing.total_ms)
-                self.metrics.tick_phases["serialize"].push(t_ser)
 
                 # 8. Store applied moves for replay (design §5).
                 session.applied_actions.append({str(k): v for k, v in moves.items()})
