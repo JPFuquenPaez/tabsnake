@@ -6,7 +6,7 @@ import pytest
 from backend.snake.engine import Board, GameEngine, transition
 from backend.snake.rules import MOVES, RulesConfig
 from backend.snake.teacher import (
-    bfs_first_move, flood_fill_space, safe_moves, teacher_move, teacher_rollout,
+    bfs_first_move, bfs_path, flood_fill_space, safe_moves, teacher_move, teacher_rollout,
 )
 
 
@@ -122,6 +122,18 @@ class TestWrapBoards:
             b.step(m)
         if not b.alive:
             assert b.reason != "wall", "impossible on a wrap board"
+
+
+class TestBfsPath:
+    def test_returns_first_move_and_length(self, small_rules):
+        b = Board(small_rules, 0, 1)
+        b.apple = (b.head[0] + 1, b.head[1])  # one free cell to the right
+        assert bfs_path(small_rules, b) == ("right", 1)
+
+    def test_no_apple_is_none_and_zero(self, small_rules):
+        b = Board(small_rules, 0, 1)
+        b.apple = None
+        assert bfs_path(small_rules, b) == (None, 0)
 
 
 class TestTeacherRollout:

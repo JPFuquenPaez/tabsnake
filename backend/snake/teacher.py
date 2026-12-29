@@ -112,17 +112,20 @@ def _cell_free_at(
     return t >= body_len - idx
 
 
-def bfs_first_move(rules: RulesConfig, board: Board) -> str | None:
-    """First move of a shortest engine-consistent path to the apple.
+def bfs_path(rules: RulesConfig, board: Board) -> tuple[str | None, int]:
+    """Shortest engine-consistent path to the apple: (first move, length).
 
     BFS with one-step lookahead semantics: the successor cells of the head
     are computed with the engine transition function (reversal excluded,
     tail-vacates honored for the first step); deeper search uses the
-    time-aware vacancy approximation above. Returns None when no path
-    exists (or there is no apple).
+    time-aware vacancy approximation above. Returns (None, 0) when no path
+    exists (or there is no apple). ONE search yields both the teacher's
+    first move and the encoder's path-length feature, so the two can never
+    disagree (the encoder previously ran a second, legality-blind BFS whose
+    shortest path could start with an engine-ignored reversal).
     """
     if board.apple is None:
-        return None
+        return None, 0
     target = board.apple
     head = board.head
     body_len = board.length
@@ -137,7 +140,7 @@ def bfs_first_move(rules: RulesConfig, board: Board) -> str | None:
     while queue:
         (cx, cy), t, first = queue.popleft()
         if (cx, cy) == target:
-            return first
+            return first, t
         candidates: list[str]
         if first is None:
             # First expansion: engine-legal moves only (reversal is ignored
@@ -158,7 +161,12 @@ def bfs_first_move(rules: RulesConfig, board: Board) -> str | None:
                 continue
             visited.add(key)
             queue.append((cell, nt, first if first is not None else m))
-    return None
+    return None, 0
+
+
+def bfs_first_move(rules: RulesConfig, board: Board) -> str | None:
+    """First move of a shortest engine-consistent path to the apple."""
+    return bfs_path(rules, board)[0]
 
 
 def teacher_move(rules: RulesConfig, board: Board) -> str:

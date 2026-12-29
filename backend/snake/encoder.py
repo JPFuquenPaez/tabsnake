@@ -17,14 +17,13 @@ Design rules honored:
 """
 from __future__ import annotations
 
-from collections import deque
 from typing import Iterable
 
 import numpy as np
 
 from .engine import Board, legal_moves, transition
 from .rules import CANONICAL_MOVE_ORDER, MOVES, MOVE_DIRS, RulesConfig
-from .teacher import bfs_first_move, flood_fill_space
+from .teacher import bfs_path, flood_fill_space
 
 # --- Schema v1 ---------------------------------------------------------------
 # Ordered feature names. The context artifact stores SCHEMA_VERSION; any
@@ -74,41 +73,6 @@ _NEIGHBORS: tuple[tuple[str, tuple[int, int]], ...] = (
 
 def _rel_moves(direction: str) -> tuple[str, str, str]:
     return _REL_FRAME[direction]
-
-
-def _bfs_path_len(rules: RulesConfig, board: Board) -> int:
-    """Path length (head → apple) matching the teacher's BFS semantics."""
-    if board.apple is None:
-        return rules.n_cells
-    target = board.apple
-    head = board.head
-    body_len = board.length
-    body_index = {cell: i for i, cell in enumerate(board.snake)}
-    obstacles = rules.obstacles
-
-    visited = {(head, 0)}
-    queue: deque[tuple[tuple[int, int], int]] = deque([(head, 0)])
-    while queue:
-        (cx, cy), t = queue.popleft()
-        if (cx, cy) == target:
-            return t
-        for ddx, ddy in MOVE_DIRS.values():
-            cell = rules.cell_at(cx + ddx, cy + ddy)
-            if cell is None:
-                continue
-            nt = t + 1
-            if cell in obstacles:
-                continue
-            # Time-aware vacancy: segment i vacates after (body_len - i) steps.
-            idx = body_index.get(cell)
-            if idx is not None and nt < body_len - idx:
-                continue
-            key = (cell, min(nt, body_len))
-            if key in visited:
-                continue
-            visited.add(key)
-            queue.append((cell, nt))
-    return rules.n_cells  # no path
 
 
 def encode_state(rules: RulesConfig, board: Board) -> dict[str, float]:
@@ -175,10 +139,12 @@ def encode_state(rules: RulesConfig, board: Board) -> dict[str, float]:
     flood_left = float(flood_fill_space(rules, board, left_m)) / rules.n_cells
     flood_right = float(flood_fill_space(rules, board, right_m)) / rules.n_cells
 
-    # Path signal — engine-consistent BFS (teacher's semantics).
-    path_first = bfs_first_move(rules, board)
+    # Path signal — ONE engine-consistent BFS (teacher's semantics): the
+    # first move is engine-legal (reversal excluded) and path_len is that
+    # same path's length, so the two features can never disagree.
+    path_first, path_steps = bfs_path(rules, board)
     path_exists = float(path_first is not None)
-    path_len = _bfs_path_len(rules, board) if path_first is not None else float(rules.n_cells)
+    path_len = float(path_steps) if path_first is not None else float(rules.n_cells)
 
     return {
         "head_x": hx / w, "head_y": hy / h,

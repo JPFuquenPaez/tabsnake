@@ -128,10 +128,44 @@ class TestWrapEncoding:
         assert row["occ_n"] == 1.0
 
     def test_path_len_shorter_through_wrap(self):
-        from backend.snake.encoder import _bfs_path_len
+        from backend.snake.teacher import bfs_path
 
         bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
         bw.apple = (2, 10)  # directly across the top edge
         bs.apple = (2, 10)
-        assert _bfs_path_len(self.WRAP, bw) == 1
-        assert _bfs_path_len(self.SOLID, bs) > 1
+        assert bfs_path(self.WRAP, bw) == ("up", 1)  # 1 step through the wrap
+        first, length = bfs_path(self.SOLID, bs)
+        assert first != "up"  # must go around instead
+        assert length > 1
+
+    def test_no_path_means_both_features_agree(self):
+        from backend.snake.teacher import bfs_path
+
+        rules = RulesConfig(
+            width=5, height=5, start_head=(2, 2), start_length=3, step_limit=60,
+            obstacles=((0, 1), (1, 1), (2, 1), (3, 1), (4, 1)),
+        )
+        b = Board(rules, 0, 1)
+        b.apple = (2, 0)  # walled off behind the obstacle row
+        assert bfs_path(rules, b) == (None, 0)
+        row = encode_state(rules, b)
+        assert row["path_to_apple_exists"] == 0.0
+        assert row["path_len"] == 1.0  # n_cells / n_cells — the "no path" sentinel
+
+
+class TestPathSignal:
+    """Regression: path_len came from a second, legality-blind BFS whose
+    shortest path could start with an engine-ignored reversal — straight
+    through the snake's own neck — while path_to_apple_exists (from the
+    legal BFS) reported a different, longer route. ONE BFS now feeds both
+    features, so they can never disagree."""
+
+    def test_path_len_counts_only_engine_legal_paths(self):
+        rules = RulesConfig(width=5, height=5, start_head=(2, 2), start_length=2, step_limit=60)
+        b = Board(rules, 0, 1)
+        b.apple = b.snake[1]  # the apple sits on the neck cell, directly behind the head
+        row = encode_state(rules, b)
+        assert row["path_to_apple_exists"] == 1.0
+        # The neck shortcut is 1 step but is an engine-ignored reversal: the
+        # legal path goes around (>= 2 steps). The old code reported 1.
+        assert row["path_len"] * rules.n_cells >= 2.0
