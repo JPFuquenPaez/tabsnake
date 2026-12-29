@@ -150,6 +150,8 @@ export interface LeaderboardRow {
   mean_apples: number;
   mean_survival: number;
   outcomes: { apples: number; survival: number; dead: number; step_limit: number; won: number };
+  apples_per_board?: number[];
+  survival_per_board?: number[];
   n_boards: number;
   seed_suite: number;
   rules?: { width: number; height: number; wrap: boolean };

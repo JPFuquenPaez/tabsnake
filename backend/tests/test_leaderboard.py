@@ -146,3 +146,14 @@ class TestLeaderboard:
         assert policies == {"random", "teacher"}
         assert body["errors"] == []
         assert all(r["rules"]["width"] == 20 for r in body["leaderboard"])
+
+    async def test_rows_carry_per_board_distributions(self, api):
+        """Each row must ship the raw per-board scores so consumers can
+        compute spread (CI / IQR) instead of trusting a bare mean."""
+        resp = await api.client.get("/api/v1/leaderboard", params=PARAMS)
+        assert resp.status_code == 200, resp.text
+        for row in resp.json()["leaderboard"]:
+            assert len(row["apples_per_board"]) == 2  # n_boards
+            assert len(row["survival_per_board"]) == 2
+            assert abs(sum(row["apples_per_board"]) / 2 - row["mean_apples"]) < 1e-9
+            assert abs(sum(row["survival_per_board"]) / 2 - row["mean_survival"]) < 1e-9

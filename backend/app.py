@@ -536,11 +536,16 @@ async def leaderboard(seed_suite: int = Query(7, ge=0),
         totals["survival"] += board.tick
         totals[board.outcome if board.outcome in ("dead", "step_limit", "won") else "dead"] += 1
 
-    def _row(policy: str, rules: RulesConfig, totals: dict, **extra: Any) -> dict:
+    def _row(policy: str, rules: RulesConfig, totals: dict,
+             apples: list[int], survival: list[int], **extra: Any) -> dict:
         return {
             "policy": policy,
             "mean_apples": totals["apples"] / n_boards,
             "mean_survival": totals["survival"] / n_boards,
+            # raw per-board scores so consumers can compute spread (CI, IQR)
+            # instead of trusting a bare mean
+            "apples_per_board": apples,
+            "survival_per_board": survival,
             "outcomes": totals,
             "n_boards": n_boards,
             "seed_suite": seed_suite,
@@ -560,23 +565,31 @@ async def leaderboard(seed_suite: int = Query(7, ge=0),
         ):
             rng = _r.Random(seed_suite)
             totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+            apples: list[int] = []
+            survival: list[int] = []
             for board_i in range(n_boards):
                 b = Board(rules, board_i, _board_seed(board_i))
                 while b.alive and b.tick < max_ticks:
                     b.step(chooser(b, rng))
                 _add_totals(totals, b)
-            out.append(_row(name, rules, totals))
+                apples.append(b.apples_eaten)
+                survival.append(b.tick)
+            out.append(_row(name, rules, totals, apples, survival))
         return out
 
     def _run_majority(rules: RulesConfig, move: str, ctx_id: str) -> dict:
         totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+        apples: list[int] = []
+        survival: list[int] = []
         for board_i in range(n_boards):
             b = Board(rules, board_i, _board_seed(board_i))
             while b.alive and b.tick < max_ticks:
                 b.step(move)
             _add_totals(totals, b)
+            apples.append(b.apples_eaten)
+            survival.append(b.tick)
         return _row(
-            "majority", rules, totals,
+            "majority", rules, totals, apples, survival,
             context_id=ctx_id,
             note=f"always plays '{move}' — the context's majority teacher label",
         )
@@ -609,6 +622,7 @@ async def leaderboard(seed_suite: int = Query(7, ge=0),
             _add_totals(totals, b)
         return _row(
             policy, rules, totals,
+            [b.apples_eaten for b in boards], [b.tick for b in boards],
             context_id=ctx_id,
             mask_interventions=interventions,
             fallbacks=fallbacks,
