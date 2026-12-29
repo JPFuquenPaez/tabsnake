@@ -38,7 +38,7 @@ from .snake.explain import get_shap_values, shap_available
 from .snake.inference import PINNED_CLASSIFIER_CKPT, PINNED_TABICL_VERSION, runtime_info
 from .snake.policies import ALL_POLICIES
 from .snake.rules import RulesConfig
-from .snake.tabicl_runner import SnakeInferenceWorker, run_model_call
+from .snake.tabicl_runner import SnakeInferenceWorker, run_model_call, warm_context_version
 from .storage.factory import build_storage
 from .storage.jsonstore import ArtifactStore
 from .storage.models import ContextRecord, SessionRecord, new_id, now_iso
@@ -262,9 +262,13 @@ async def start_session(
     )
 
     # Warm the context: fit + KV cache OFF the tick path (design §4.5).
+    # The registry key includes the inference config — two sessions on the
+    # same context with different n_estimators/temperature must not share
+    # (or overwrite) one warm estimator.
+    warm_version = warm_context_version(context_id, n_estimators, temperature)
     try:
         await worker.prepare_context(
-            X, y, context_id,
+            X, y, warm_version,
             n_estimators=n_estimators, temperature=temperature, seed=sess.seeds["session"],
         )
     except Exception as exc:
@@ -410,7 +414,9 @@ async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
     if not decisions or tick >= len(decisions):
         raise HTTPException(404, "no decisions recorded at that tick")
     d = decisions[tick]
-    warm = worker.registry.get(sess.context_id)
+    warm = worker.registry.get(
+        warm_context_version(sess.context_id, sess.n_estimators, sess.temperature)
+    )
     if warm is None:
         raise HTTPException(409, "context not warm — start a session first")
     if not shap_available():
@@ -571,15 +577,27 @@ def _feat_names() -> list[str]:
 
 
 @app.post("/api/v1/contexts/{ctx_id}/calibration")
-async def calibration(ctx_id: str) -> dict:
+async def calibration(
+    ctx_id: str,
+    n_estimators: int = Query(8, ge=1, le=32),
+    temperature: float = Query(0.9, ge=0.1, le=3.0),
+) -> dict:
     """Reliability report on held-out states (design §4.8 probability semantics).
 
     The probabilities estimate the TEACHER'S action label — the calibration
     target is teacher-label agreement, never survival (design §1.2, §7).
+    n_estimators/temperature select which warm estimator (context × config)
+    to calibrate; they must match a live session's config.
     """
-    warm = worker.registry.get(ctx_id)
+    warm = worker.registry.get(
+        warm_context_version(ctx_id, n_estimators, temperature)
+    )
     if warm is None:
-        raise HTTPException(409, "context not warm — start a session first")
+        raise HTTPException(
+            409,
+            f"no warm estimator for n_estimators={n_estimators}, "
+            f"temperature={temperature} — start a session with that config first",
+        )
     loop = asyncio.get_running_loop()
 
     # calibration rows are stored in the artifact

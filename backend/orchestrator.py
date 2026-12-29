@@ -51,6 +51,7 @@ from .snake.tabicl_runner import (
     ModelUnavailable,
     SnakeInferenceWorker,
     make_batch_identity,
+    warm_context_version,
 )
 from .storage.factory import StorageBundle
 from .storage.models import EpisodeRecord, SessionRecord, TickDecisionRecord
@@ -194,7 +195,9 @@ class GameOrchestrator:
 
                 # 3. Async batched inference, bounded; snapshot-matched.
                 batch = {
-                    "context_version": session.context_id,
+                    "context_version": warm_context_version(
+                        session.context_id, session.n_estimators, session.temperature
+                    ),
                     "session_id": session.id,
                     "tick_id": snapshot.tick,
                     "generation": snapshot.generation,

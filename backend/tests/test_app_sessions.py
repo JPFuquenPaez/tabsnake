@@ -24,6 +24,7 @@ from backend.snake.rules import MOVES  # noqa: E402
 from backend.snake.tabicl_runner import (  # noqa: E402
     BatchDecision,
     make_batch_identity,
+    warm_context_version,
 )
 
 FAKE_CTX_ID = "ctx-test"
@@ -151,3 +152,22 @@ class TestSessionCreation:
         assert sess["seeds"]["session"] == 1234
         assert len(api.worker.prepare_calls) == 1
         assert api.worker.prepare_calls[0]["seed"] == 1234
+
+    async def test_two_configs_get_distinct_warm_versions(self, api):
+        """Regression: the warm-estimator registry was keyed by context_id
+        alone, so a second session with different inference settings would
+        have overwritten the first session's estimator. The API must pass
+        distinct context_versions per (context, config) pair."""
+        r1 = await api.client.post(
+            "/api/v1/sessions", params={**SESSION_PARAMS, "seed": 1, "n_estimators": 8}
+        )
+        r2 = await api.client.post(
+            "/api/v1/sessions", params={**SESSION_PARAMS, "seed": 2, "n_estimators": 16}
+        )
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        versions = [c["context_version"] for c in api.worker.prepare_calls]
+        assert versions == [
+            warm_context_version(FAKE_CTX_ID, 8, 0.9),
+            warm_context_version(FAKE_CTX_ID, 16, 0.9),
+        ]

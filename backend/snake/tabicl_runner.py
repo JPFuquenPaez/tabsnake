@@ -101,6 +101,17 @@ class _WarmEstimator:
     last_used: float = field(default_factory=time.time)
 
 
+def warm_context_version(context_id: str, n_estimators: int, temperature: float) -> str:
+    """Registry key for a warm estimator: context artifact × inference config.
+
+    Different (n_estimators, temperature) pairs fit DIFFERENT estimators over
+    the same context rows, so they must never share a registry slot: keying
+    by context_id alone let a new session silently overwrite the KV cache
+    live sessions were still using.
+    """
+    return f"{context_id}#ne{n_estimators}#t{temperature}"
+
+
 class SnakeInferenceWorker:
     """Warm worker: prepare_context() once per context version, then serve
     batched predict calls against the retained estimator + KV cache.
