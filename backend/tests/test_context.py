@@ -130,6 +130,67 @@ class TestBuildHygiene:
         assert n_f1_up == 1
         assert any({"down", "up"} == set(a["moves"]) for a in res.aliases)
 
+    def test_repeated_alias_rows_collapse(self):
+        """Regression: the alias dedup keyed only the FIRST move per feature
+        row, so repeating the same alias label appended duplicate rows.
+        A feature row that aliases several labels collapses per (row, label)
+        pair: repeating the SAME alias label is a duplicate, not a new alias."""
+        f1 = np.zeros(N_FEATURES)
+        f2 = np.ones(N_FEATURES) * 0.5
+        examples = [
+            mk_example("up", seed=1, feats=f1),     # first label for f1
+            mk_example("up", seed=1, feats=f1),    # exact dup → collapsed
+            mk_example("down", seed=2, feats=f1),  # alias → kept + flagged
+            mk_example("down", seed=3, feats=f1),  # SAME (row, label) pair → collapsed
+            mk_example("down", seed=4, feats=f1),  #  (repeat of the alias)
+            mk_example("left", seed=5, feats=f1),  # new alias label → kept + flagged
+            mk_example("right", seed=6, feats=f2),
+            mk_example("up", seed=7, feats=f2),
+        ]
+        res = ContextBuilder(total_budget=100).build(examples)
+        # f1 keeps exactly one row per DISTINCT label: up, down, left
+        f1_rows = [
+            res.class_names[res.y_context[i]]
+            for i in range(res.n_examples)
+            if res.X_context[i].tolist() == f1.tolist()
+        ]
+        assert sorted(f1_rows) == ["down", "left", "up"]
+        # one alias entry per (row, new label), not per occurrence: 'down' on
+        # f1 appears three times but yields ONE alias entry; f2's 'up' (after
+        # 'right') is its own alias
+        assert len(res.aliases) == 3
+        assert {tuple(a["moves"]) for a in res.aliases} == {
+            ("down", "up"), ("left", "up"), ("right", "up"),
+        }
+
+    def test_budget_sample_spans_game_phases(self):
+        """Regression: round-robin selection started at tick 0 of every
+        episode, so small budgets starved late-game states. The chosen
+        examples must include BOTH early and late ticks."""
+        # 4 classes × 40 ticks (0..39), one episode per class; feature value
+        # encodes (class, tick) so chosen rows can be decoded
+        examples = []
+        for m_idx, m in enumerate(MOVES):
+            for tick in range(40):
+                examples.append(
+                    mk_example(
+                        m, seed=100 + m_idx, tick=tick,
+                        feats=np.full(N_FEATURES, float(m_idx * 100 + tick)),
+                    )
+                )
+        res = ContextBuilder(total_budget=8).build(examples)
+        assert res.n_examples == 8
+        chosen = {}
+        for i in range(res.n_examples):
+            m = res.class_names[res.y_context[i]]
+            tick = int(res.X_context[i][0]) - MOVES.index(m) * 100
+            chosen.setdefault(m, []).append(tick)
+        # every class got early AND late game states
+        for m in MOVES:
+            ticks = chosen[m]
+            assert min(ticks) <= 5, f"{m}: no early-game state in {ticks}"
+            assert max(ticks) >= 30, f"{m}: no late-game state in {ticks}"
+
     def test_generate_examples_labels_in_moves(self, small_rules):
         examples = generate_examples(small_rules, n_episodes=3, seed=1)
         assert all(ex.move in MOVES for ex in examples)

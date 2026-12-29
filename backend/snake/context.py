@@ -249,18 +249,22 @@ class ContextBuilder:
 
         # Dedup within the context partition ONLY (identical feature rows):
         # collapse same-label duplicates; keep different-label ones as aliases.
-        seen: dict[str, str] = {}
+        seen: dict[str, str] = {}  # feature_hash → first move seen
+        kept: set[tuple[str, str]] = set()  # (feature_hash, move) already kept
         deduped: list[Example] = []
         alias_rows: list[dict] = []
         for ex in ctx_pool:
             prior = seen.get(ex.feature_hash)
+            pair = (ex.feature_hash, ex.move)
             if prior is None:
                 seen[ex.feature_hash] = ex.move
                 deduped.append(ex)
-            elif prior != ex.move:
+                kept.add(pair)
+            elif pair not in kept:
                 # representation alias — the lossy schema maps distinct states
                 # to one row; keep it, flag it (design §4.3).
                 deduped.append(ex)
+                kept.add(pair)
                 alias_rows.append(
                     {"feature_hash": ex.feature_hash, "moves": sorted({prior, ex.move})}
                 )
@@ -270,31 +274,33 @@ class ContextBuilder:
         avail = Counter(ex.move for ex in deduped)
         alloc = self._allocate({m: avail.get(m, 0) for m in MOVES})
 
-        # Take examples per class (spread across episodes: round-robin by
-        # episode to maximize game-phase diversity).
+        # Take examples per class, spread across the WHOLE game-phase range:
+        # order by (tick, episode_seed) and take an even stride. A round-robin
+        # starting at tick 0 of every episode starved late-game states
+        # (long snake, crowded board) whenever the budget was smaller than
+        # the pool (design §4.3 diversity).
         per_class: dict[str, list[Example]] = {m: [] for m in MOVES}
         by_class: dict[str, list[Example]] = {m: [] for m in MOVES}
         for ex in deduped:
             by_class[ex.move].append(ex)
         for m in MOVES:
-            # order by episode seed then tick, round-robin across episodes
-            eps: dict[int, list[Example]] = {}
-            for ex in by_class[m]:
-                eps.setdefault(ex.episode_seed, []).append(ex)
-            ep_keys = sorted(eps)
-            cursors = {k: 0 for k in ep_keys}
-            taken = 0
+            ordered = sorted(by_class[m], key=lambda ex: (ex.tick, ex.episode_seed))
+            n = len(ordered)
             want = alloc[m]
-            while taken < want:
-                progressed = False
-                for k in ep_keys:
-                    if cursors[k] < len(eps[k]) and taken < want:
-                        per_class[m].append(eps[k][cursors[k]])
-                        cursors[k] += 1
-                        taken += 1
-                        progressed = True
-                if not progressed:
-                    break
+            if n == 0 or want <= 0:
+                continue
+            if want >= n:
+                per_class[m] = ordered
+                continue
+            if want == 1:
+                per_class[m] = [ordered[n // 2]]
+            else:
+                # even stride over the tick-ordered list: early, mid and
+                # late game all appear; integer indices are exact and
+                # duplicate-free
+                per_class[m] = [
+                    ordered[(i * (n - 1)) // (want - 1)] for i in range(want)
+                ]
 
         chosen = per_class[MOVES[0]] + per_class[MOVES[1]] + per_class[MOVES[2]] + per_class[MOVES[3]]
 
