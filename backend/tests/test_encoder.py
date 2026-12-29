@@ -5,6 +5,7 @@ import numpy as np
 
 from backend.snake.engine import Board
 from backend.snake.encoder import FEATURES_V1, N_FEATURES, SCHEMA_VERSION, encode_state, encode_states
+from backend.snake.rules import RulesConfig
 from backend.snake.teacher import teacher_move
 
 
@@ -87,3 +88,50 @@ class TestEncoding:
         b2.apples_eaten = b1.apples_eaten
         b2.steps_since_apple = b1.steps_since_apple
         assert encode_state(rules, b1) == encode_state(rules, b2)
+
+
+class TestWrapEncoding:
+    """Regression: occ_* and wall features treated edges as walls even on
+    wrap boards, disagreeing with the engine's torus transitions."""
+
+    WRAP = RulesConfig(
+        width=5, height=11, start_head=(2, 0), start_dir="up", start_length=3,
+        wrap=True,
+    )
+    SOLID = RulesConfig(
+        width=5, height=11, start_head=(2, 0), start_dir="up", start_length=3,
+    )
+
+    def test_wall_features_read_no_wall_on_torus(self):
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        row_w = encode_state(self.WRAP, bw)
+        row_s = encode_state(self.SOLID, bs)
+        # head starts adjacent to the top wall: ≈0 on the solid board,
+        # maximum distance on the torus (no walls exist)
+        assert row_s["wall_up"] < 0.2
+        for k in ("wall_up", "wall_down", "wall_left", "wall_right"):
+            assert row_w[k] == 1.0
+
+    def test_occ_wraps_to_opposite_edge(self):
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        row_w = encode_state(self.WRAP, bw)
+        row_s = encode_state(self.SOLID, bs)
+        # north neighbor of head (2, 0) wraps to (2, 10): free there → 0.0;
+        # on the solid board it is the wall → 1.0
+        assert row_w["occ_n"] == 0.0
+        assert row_s["occ_n"] == 1.0
+
+    def test_occ_wrapped_cell_sees_the_body(self):
+        b = Board(self.WRAP, 0, 1)
+        b.occupied.add((2, 10))  # what the wrap lands on
+        row = encode_state(self.WRAP, b)
+        assert row["occ_n"] == 1.0
+
+    def test_path_len_shorter_through_wrap(self):
+        from backend.snake.encoder import _bfs_path_len
+
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        bw.apple = (2, 10)  # directly across the top edge
+        bs.apple = (2, 10)
+        assert _bfs_path_len(self.WRAP, bw) == 1
+        assert _bfs_path_len(self.SOLID, bs) > 1

@@ -53,7 +53,7 @@ FEATURES_V1: tuple[str, ...] = (
 )
 
 SCHEMA_VERSION = "v1"
-N_FEATURES = len(FEATURES_V1)  # 34 — within TabICL's reported 2–100 range
+N_FEATURES = len(FEATURES_V1)  # 35 — within TabICL's reported 2–100 range
 
 
 # Canonical move triples used by relative features. "ahead/left/right" are
@@ -93,10 +93,9 @@ def _bfs_path_len(rules: RulesConfig, board: Board) -> int:
         if (cx, cy) == target:
             return t
         for ddx, ddy in MOVE_DIRS.values():
-            nx, ny = cx + ddx, cy + ddy
-            if not (0 <= nx < rules.width and 0 <= ny < rules.height):
+            cell = rules.cell_at(cx + ddx, cy + ddy)
+            if cell is None:
                 continue
-            cell = (nx, ny)
             nt = t + 1
             if cell in obstacles:
                 continue
@@ -145,20 +144,27 @@ def encode_state(rules: RulesConfig, board: Board) -> dict[str, float]:
     danger_left = float(transition(rules, board.snake, board.direction, left_m, board.apple).fatal)
     danger_right = float(transition(rules, board.snake, board.direction, right_m, board.apple).fatal)
 
-    # Wall distances from head (normalized; ~1 means adjacent wall).
-    wall_up = (hy + 1) / h
-    wall_down = (h - hy) / h
-    wall_left = (hx + 1) / w
-    wall_right = (w - hx) / w
+    # Wall distances from head (normalized; larger = farther from that wall,
+    # ≈0 = adjacent). On wrap boards there are no walls: all four read as the
+    # maximum distance (1.0).
+    if rules.wrap:
+        wall_up = wall_down = wall_left = wall_right = 1.0
+    else:
+        wall_up = (hy + 1) / h
+        wall_down = (h - hy) / h
+        wall_left = (hx + 1) / w
+        wall_right = (w - hx) / w
 
     # Local occupancy — 8-neighborhood of the head (1 = body/obstacle/wall).
+    # On wrap boards, off-grid neighbors wrap to the opposite edge instead
+    # of counting as walls.
     occupied = board.occupied | set(rules.obstacles)
     occ_flags: dict[str, float] = {}
     for name, (ndx, ndy) in _NEIGHBORS:
-        nx, ny = hx + ndx, hy + ndy
-        if not (0 <= nx < w and 0 <= ny < h):
-            occ_flags[name] = 1.0  # wall counts as occupied
-        elif (nx, ny) in occupied:
+        cell = rules.cell_at(hx + ndx, hy + ndy)
+        if cell is None:
+            occ_flags[name] = 1.0  # wall counts as occupied (solid walls only)
+        elif cell in occupied:
             occ_flags[name] = 1.0
         else:
             occ_flags[name] = 0.0
@@ -195,7 +201,7 @@ def encode_state(rules: RulesConfig, board: Board) -> dict[str, float]:
 
 
 def encode_states(rules: RulesConfig, boards: Iterable[Board]) -> tuple[np.ndarray, list[int]]:
-    """Encode the live boards of a tick → (feature matrix [n, 34], board_ids)."""
+    """Encode the live boards of a tick → (feature matrix [n, N_FEATURES], board_ids)."""
     ids: list[int] = []
     rows: list[dict[str, float]] = []
     for b in boards:

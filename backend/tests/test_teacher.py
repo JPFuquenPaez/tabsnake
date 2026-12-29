@@ -77,6 +77,53 @@ class TestBFS:
         assert bfs_first_move(rules5, b) is None
 
 
+class TestWrapBoards:
+    """Wrap geometry: teacher labels must agree with the engine's wrap
+    transitions.
+
+    Regression: flood-fill and BFS treated board edges as solid walls, so
+    on wrap boards the teacher labeled moves for a DIFFERENT game than the
+    engine plays."""
+
+    WRAP = RulesConfig(
+        width=5, height=11, start_head=(2, 0), start_dir="up", start_length=3,
+        wrap=True,
+    )
+    SOLID = RulesConfig(
+        width=5, height=11, start_head=(2, 0), start_dir="up", start_length=3,
+    )
+
+    def test_wrapping_move_is_safe_only_on_wrap_board(self):
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        # 'up' from (2, 0): wraps to (2, 10) on the torus, wall on the solid board
+        assert "up" in safe_moves(self.WRAP, bw)
+        assert "up" not in safe_moves(self.SOLID, bs)
+
+    def test_flood_fill_counts_space_across_the_edge(self):
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        assert flood_fill_space(self.WRAP, bw, "up") > 0
+        assert flood_fill_space(self.SOLID, bs, "up") == 0
+
+    def test_bfs_shortest_path_wraps(self):
+        bw, bs = Board(self.WRAP, 0, 1), Board(self.SOLID, 0, 1)
+        bw.apple = (2, 10)  # directly across the top edge
+        bs.apple = (2, 10)
+        assert bfs_first_move(self.WRAP, bw) == "up"   # 1 step through the wrap
+        assert bfs_first_move(self.SOLID, bs) != "up"  # must go around instead
+
+    def test_teacher_never_dies_at_a_wall_on_a_torus(self):
+        """On a wrap board there ARE no walls: any death must be
+        self-collision, and the teacher's labels stay engine-legal."""
+        b = Board(self.WRAP, 0, 3)
+        while b.alive and b.tick < 150:
+            m = teacher_move(self.WRAP, b)
+            res = transition(self.WRAP, b.snake, b.direction, m, b.apple)
+            assert res.applied_move == m  # never an ignored reversal
+            b.step(m)
+        if not b.alive:
+            assert b.reason != "wall", "impossible on a wrap board"
+
+
 class TestTeacherRollout:
     def test_rollout_examples_have_moves(self, small_rules):
         examples, summary = teacher_rollout(small_rules, seed=7)

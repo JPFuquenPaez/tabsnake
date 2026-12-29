@@ -79,14 +79,12 @@ def flood_fill_space(rules: RulesConfig, board: Board, move: str) -> int:
     while frontier:
         cx, cy = frontier.popleft()
         for dx, dy in MOVE_DIRS.values():
-            nx, ny = cx + dx, cy + dy
-            if not (0 <= nx < rules.width and 0 <= ny < rules.height):
+            cell = rules.cell_at(cx + dx, cy + dy)
+            if cell is None or cell in blocked or cell in seen:
                 continue
-            if (nx, ny) in blocked or (nx, ny) in seen:
-                continue
-            seen.add((nx, ny))
+            seen.add(cell)
             space += 1
-            frontier.append((nx, ny))
+            frontier.append(cell)
     return space
 
 
@@ -149,10 +147,9 @@ def bfs_first_move(rules: RulesConfig, board: Board) -> str | None:
             candidates = list(MOVES)
         for m in candidates:
             dx, dy = MOVE_DIRS[m]
-            nx, ny = cx + dx, cy + dy
-            if not (0 <= nx < rules.width and 0 <= ny < rules.height):
+            cell = rules.cell_at(cx + dx, cy + dy)
+            if cell is None:
                 continue
-            cell = (nx, ny)
             nt = t + 1
             if not _cell_free_at(cell, nt, body_index, body_len, occupied_now, obstacles):
                 continue

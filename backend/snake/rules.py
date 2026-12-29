@@ -64,6 +64,17 @@ class RulesConfig:
     def n_cells(self) -> int:
         return self.width * self.height
 
+    def cell_at(self, x: int, y: int) -> tuple[int, int] | None:
+        """The board cell for raw coordinates: as-is when inside the grid;
+        wrapped around the torus on wrap boards; None when outside a
+        solid-wall board. One geometry definition shared by the engine's
+        neighbors (teacher BFS, flood-fill, encoder occupancy)."""
+        if 0 <= x < self.width and 0 <= y < self.height:
+            return (x, y)
+        if self.wrap:
+            return (x % self.width, y % self.height)
+        return None
+
     def to_dict(self) -> dict:
         return {
             "width": self.width,
