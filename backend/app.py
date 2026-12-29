@@ -534,7 +534,14 @@ async def leaderboard(seed_suite: int = Query(7, ge=0),
     def _add_totals(totals: dict, board: Board) -> None:
         totals["apples"] += board.apples_eaten
         totals["survival"] += board.tick
-        totals[board.outcome if board.outcome in ("dead", "step_limit", "won") else "dead"] += 1
+        if board.outcome in ("dead", "step_limit", "won"):
+            totals[board.outcome] += 1
+        elif board.alive:
+            # still alive with no terminal outcome → the SUITE's max_ticks
+            # cap ended the run, not the rules' step limit and not death
+            totals["step_limit"] += 1
+        else:  # defensive: dead without an outcome string
+            totals["dead"] += 1
 
     def _row(policy: str, rules: RulesConfig, totals: dict,
              apples: list[int], survival: list[int], **extra: Any) -> dict:

@@ -157,3 +157,17 @@ class TestLeaderboard:
             assert len(row["survival_per_board"]) == 2
             assert abs(sum(row["apples_per_board"]) / 2 - row["mean_apples"]) < 1e-9
             assert abs(sum(row["survival_per_board"]) / 2 - row["mean_survival"]) < 1e-9
+
+    async def test_suite_tick_cap_counts_as_step_limit_not_dead(self, api):
+        """Regression: a board still alive when the suite's max_ticks cap
+        ended its run was bucketed as dead — the teacher row read '36 dead'
+        while surviving every board. Suite-capped boards must count as
+        step_limit."""
+        resp = await api.client.get("/api/v1/leaderboard", params=PARAMS)
+        assert resp.status_code == 200, resp.text
+        teacher = next(
+            r for r in resp.json()["leaderboard"] if r["policy"] == "teacher"
+        )
+        capped = sum(1 for s in teacher["survival_per_board"] if s >= PARAMS["max_ticks"])
+        assert teacher["outcomes"]["step_limit"] == capped
+        assert teacher["outcomes"]["dead"] == 2 - capped - teacher["outcomes"]["won"]
