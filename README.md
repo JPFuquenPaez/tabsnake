@@ -1,5 +1,7 @@
 # TabICL-Powered Snake — System One Game Decider
 
+[![CI](https://github.com/JPFuquenPaez/tabsnake/actions/workflows/ci.yml/badge.svg)](https://github.com/JPFuquenPaez/tabsnake/actions/workflows/ci.yml)
+
 A web application where TabICL (an open tabular foundation model) plays Snake — one board
 or 36 in parallel — by encoding each board state as one lossy tabular row and returning a
 typed move decision (up / down / left / right) with class probabilities.
