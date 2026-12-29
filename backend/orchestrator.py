@@ -92,7 +92,6 @@ class GameOrchestrator:
         self.worker = worker
         self.on_event = on_event  # callback(session_id, event dict)
 
-        s = get_settings()
         self.tps = float(session.ticks_per_second)
         self.policy = session.policy
         self.abstention_threshold = session.abstention_threshold or DEFAULT_ABSTENTION_THRESHOLD
@@ -132,7 +131,7 @@ class GameOrchestrator:
                 self._task.cancel()
                 try:
                     await self._task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001, S110 — best-effort teardown
                     pass
             self._task = None
         await self._finish(final_status="stopped")
@@ -240,7 +239,7 @@ class GameOrchestrator:
                 # 6. Step the engine on the CAPTURED snapshot.
                 t0 = time.perf_counter()
                 try:
-                    frames, events = self.engine.step(moves, snapshot)
+                    frames, _events = self.engine.step(moves, snapshot)
                 except SnapshotMismatch:
                     continue  # raced with pause/restart — retry next loop
                 t_sim = (time.perf_counter() - t0) * 1000
@@ -443,7 +442,7 @@ class GameOrchestrator:
         if self.on_event is not None:
             try:
                 self.on_event(self.session.id, {"type": kind, **payload})
-            except Exception:  # noqa: BLE001 — emitter failures never kill the loop
+            except Exception:  # noqa: BLE001, S110 — emitter failures never kill the loop
                 pass
 
     async def _finish(self, final_status: str) -> None:
@@ -478,7 +477,7 @@ class GameOrchestrator:
         try:
             await self.storage.repo.save_episodes(eps)
             await self.storage.repo.save_session(self.session)
-        except Exception:  # noqa: BLE001 — storage failure must not crash the loop
+        except Exception:  # noqa: BLE001, S110 — storage failure must not crash the loop
             pass
         self._emit("finished", {"status": final_status, "episodes": len(eps)})
 

@@ -8,7 +8,7 @@ with the simulator.
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 
 # Typed moves — the app's class mapping (design §1.2).
 MOVES = ("up", "down", "left", "right")

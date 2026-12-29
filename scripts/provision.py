@@ -17,15 +17,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.config import get_settings  # noqa: E402
-from backend.snake.context import ContextBuilder, generate_examples  # noqa: E402
-from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION  # noqa: E402
-from backend.snake.inference import (  # noqa: E402
-    PINNED_CLASSIFIER_CKPT, PINNED_TABICL_VERSION, runtime_info,
+from backend.snake.context import ContextBuilder, generate_examples
+from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION
+from backend.snake.inference import (
+    PINNED_CLASSIFIER_CKPT,
+    PINNED_TABICL_VERSION,
+    runtime_info,
 )
-from backend.snake.rules import RulesConfig  # noqa: E402
-from backend.storage.factory import build_storage  # noqa: E402
-from backend.storage.models import ContextRecord, new_id, now_iso  # noqa: E402
+from backend.snake.rules import RulesConfig
+from backend.storage.factory import build_storage
+from backend.storage.models import ContextRecord, new_id, now_iso
 
 
 async def main() -> None:
@@ -38,7 +39,6 @@ async def main() -> None:
     parser.add_argument("--step-limit", type=int, default=500)
     args = parser.parse_args()
 
-    settings = get_settings()
     storage = build_storage()
     rules = RulesConfig(width=args.width, height=args.height, step_limit=args.step_limit)
 
@@ -87,8 +87,8 @@ async def main() -> None:
         warnings=res.warnings,
         aliases=res.aliases,
         partitions=res.partitions,
-        holdout_size=int(len(res.holdout_y)) if res.holdout_y is not None else 0,
-        calibration_size=int(len(res.calibration_y)) if res.calibration_y is not None else 0,
+        holdout_size=len(res.holdout_y) if res.holdout_y is not None else 0,
+        calibration_size=len(res.calibration_y) if res.calibration_y is not None else 0,
         tabicl_version=PINNED_TABICL_VERSION,
         checkpoint=PINNED_CLASSIFIER_CKPT,
         device=runtime["device"],

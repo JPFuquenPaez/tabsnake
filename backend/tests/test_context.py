@@ -5,10 +5,12 @@ import numpy as np
 import pytest
 
 from backend.snake.context import (
-    ContextBuilder, Example, generate_examples, episode_partition,
+    ContextBuilder,
+    Example,
+    generate_examples,
 )
 from backend.snake.encoder import N_FEATURES
-from backend.snake.rules import MOVES, RulesConfig
+from backend.snake.rules import MOVES
 
 
 def mk_example(move: str, partition: str = "context", seed: int = 1, tick: int = 0,

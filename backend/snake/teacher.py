@@ -20,7 +20,7 @@ same board always gets the same label.
 from __future__ import annotations
 
 from collections import deque
-from typing import Iterable
+from collections.abc import Iterable
 
 from .engine import Board, TransitionResult, legal_moves, transition
 from .rules import CANONICAL_MOVE_ORDER, MOVE_DIRS, MOVES, RulesConfig

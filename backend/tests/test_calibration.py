@@ -16,10 +16,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend import app as app_module  # noqa: E402
-from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION  # noqa: E402
-from backend.snake.rules import MOVES  # noqa: E402
-from backend.snake.tabicl_runner import warm_context_version  # noqa: E402
+from backend import app as app_module
+from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION
+from backend.snake.rules import MOVES
+from backend.snake.tabicl_runner import warm_context_version
 
 CTX_ID = "ctx-cal"
 

@@ -10,8 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
 from .models import ContextRecord, EpisodeRecord, SessionRecord, TickDecisionRecord
 
 # Idempotent DDL (design §5, JSONB columns). Module-level so tests can assert
@@ -139,7 +137,7 @@ class PostgresRepository:
     async def _ready(self):
         if self._engine is None:
             try:
-                from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+                from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
             except ImportError as exc:  # pragma: no cover
                 raise RuntimeError(
                     "postgres storage requires the [postgres] extra: "

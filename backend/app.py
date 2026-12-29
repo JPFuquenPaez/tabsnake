@@ -210,7 +210,7 @@ async def context_sample(ctx_id: str, n: int = Query(5, ge=1, le=20)) -> dict:
     return {
         "context_id": ctx_id,
         "schema_version": ctx.schema_version,
-        "n_examples": int(len(X)),
+        "n_examples": len(X),
         "feature_names": feats,
         "rows": rows,
     }

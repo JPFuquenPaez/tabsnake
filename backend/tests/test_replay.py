@@ -18,10 +18,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend import app as app_module  # noqa: E402
-from backend.snake.engine import Board  # noqa: E402
-from backend.snake.rules import RulesConfig, derive_board_seed  # noqa: E402
-from backend.snake.teacher import teacher_move  # noqa: E402
+from backend import app as app_module
+from backend.snake.engine import Board
+from backend.snake.rules import RulesConfig, derive_board_seed
+from backend.snake.teacher import teacher_move
 
 SEED = 4242
 SESS_ID = "sess-replay"

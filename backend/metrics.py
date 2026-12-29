@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
-from typing import Deque
 from collections import deque
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -43,7 +42,7 @@ class RingBuffer:
     """Bounded metric buffer — the app runs long sessions by design."""
 
     maxlen: int = 10_000
-    _items: Deque[float] = field(default_factory=lambda: deque(maxlen=10_000))
+    _items: deque[float] = field(default_factory=lambda: deque(maxlen=10_000))
 
     def push(self, v: float) -> None:
         self._items.append(v)

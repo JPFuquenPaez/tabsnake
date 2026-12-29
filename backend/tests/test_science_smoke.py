@@ -16,9 +16,9 @@ import pytest
 
 pytestmark = pytest.mark.slow
 
-from backend.snake.context import ContextBuilder, generate_examples  # noqa: E402
-from backend.snake.inference import PINNED_CLASSIFIER_CKPT  # noqa: E402
-from backend.snake.rules import MOVES, RulesConfig  # noqa: E402
+from backend.snake.context import ContextBuilder, generate_examples
+from backend.snake.inference import PINNED_CLASSIFIER_CKPT
+from backend.snake.rules import MOVES, RulesConfig
 
 
 @pytest.fixture(scope="module")

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.storage.postgres import (  # noqa: E402
+from backend.storage.postgres import (
     _INSERT_DECISION_SQL,
     _INSERT_LEADERBOARD_SQL,
     _SCHEMA_DDL,

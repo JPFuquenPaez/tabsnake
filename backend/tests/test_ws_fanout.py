@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend import app as app_module  # noqa: E402
+from backend import app as app_module
 
 
 class FakeWS:

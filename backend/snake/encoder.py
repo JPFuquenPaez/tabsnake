@@ -17,12 +17,12 @@ Design rules honored:
 """
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 import numpy as np
 
-from .engine import Board, legal_moves, transition
-from .rules import CANONICAL_MOVE_ORDER, MOVES, MOVE_DIRS, RulesConfig
+from .engine import Board, transition
+from .rules import MOVE_DIRS, RulesConfig
 from .teacher import bfs_path, flood_fill_space
 
 # --- Schema v1 ---------------------------------------------------------------

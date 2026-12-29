@@ -170,8 +170,6 @@ class SnakeInferenceWorker:
             )
         y_names = np.asarray([MOVES[int(i)] for i in y_context])
         async with self._lock:
-            loop = asyncio.get_running_loop()
-
             def _build() -> Any:
                 from tabicl import TabICLClassifier
 
@@ -245,8 +243,6 @@ class SnakeInferenceWorker:
             batch.get("tick_id"),
             list(batch.get("board_ids", [])),
         )
-
-        loop = asyncio.get_running_loop()
 
         def _predict() -> tuple[np.ndarray, list[str]]:
             proba = np.asarray(warm.estimator.predict_proba(X))

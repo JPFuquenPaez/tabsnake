@@ -3,8 +3,14 @@ from __future__ import annotations
 
 import numpy as np
 
+from backend.snake.encoder import (
+    FEATURES_V1,
+    N_FEATURES,
+    SCHEMA_VERSION,
+    encode_state,
+    encode_states,
+)
 from backend.snake.engine import Board
-from backend.snake.encoder import FEATURES_V1, N_FEATURES, SCHEMA_VERSION, encode_state, encode_states
 from backend.snake.rules import RulesConfig
 from backend.snake.teacher import teacher_move
 
@@ -43,7 +49,6 @@ class TestEncoding:
     def test_danger_uses_engine_transition(self, rules):
         """danger_ahead must equal the engine's own transition verdict."""
         from backend.snake.engine import transition
-        from backend.snake.rules import MOVE_DIRS
         b = Board(rules, 0, 1)
         for _ in range(30):
             if not b.alive:

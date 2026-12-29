@@ -17,7 +17,7 @@ import numpy as np
 
 from backend.config import get_settings
 
-from .models import ContextRecord, EpisodeRecord, SessionRecord, TickDecisionRecord, now_iso
+from .models import ContextRecord, EpisodeRecord, SessionRecord, TickDecisionRecord
 
 
 class JsonRepository:
@@ -119,9 +119,10 @@ class JsonRepository:
                                     limit: int | None = None) -> list[TickDecisionRecord]:
         out: list[TickDecisionRecord] = []
         for r in self._load("decisions"):
-            if r.get("session_id") == sess_id:
-                if board_id is None or r.get("board_id") == board_id:
-                    out.append(TickDecisionRecord.from_dict(r))
+            if r.get("session_id") == sess_id and (
+                board_id is None or r.get("board_id") == board_id
+            ):
+                out.append(TickDecisionRecord.from_dict(r))
         if limit is not None:
             out = out[-limit:]
         return out

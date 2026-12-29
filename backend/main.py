@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import faulthandler
 import signal
+
 import uvicorn
 
 from .config import get_settings

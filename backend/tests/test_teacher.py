@@ -1,12 +1,15 @@
 """Teacher policy tests (design §4.3): labels derive from the rules contract."""
 from __future__ import annotations
 
-import pytest
-
-from backend.snake.engine import Board, GameEngine, transition
+from backend.snake.engine import Board, transition
 from backend.snake.rules import MOVES, RulesConfig
 from backend.snake.teacher import (
-    bfs_first_move, bfs_path, flood_fill_space, safe_moves, teacher_move, teacher_rollout,
+    bfs_first_move,
+    bfs_path,
+    flood_fill_space,
+    safe_moves,
+    teacher_move,
+    teacher_rollout,
 )
 
 

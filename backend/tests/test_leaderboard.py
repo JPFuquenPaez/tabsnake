@@ -18,9 +18,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend import app as app_module  # noqa: E402
-from backend.snake.rules import MOVES, RulesConfig  # noqa: E402
-from backend.snake.tabicl_runner import warm_context_version  # noqa: E402
+from backend import app as app_module
+from backend.snake.rules import MOVES, RulesConfig
+from backend.snake.tabicl_runner import warm_context_version
 
 CTX_SOLID = "ctx-solid"
 CTX_WRAP = "ctx-wrap"

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from backend.snake.engine import GameEngine, Board, SnapshotMismatch, run_replay, transition
+from backend.snake.engine import Board, GameEngine, SnapshotMismatch, run_replay, transition
 from backend.snake.rules import (
-    MOVE_DIRS, MOVES, OPPOSITE, OUTCOME_DEAD, OUTCOME_STEP_LIMIT, RulesConfig,
-    derive_board_seed, initial_snake,
+    RulesConfig,
+    derive_board_seed,
+    initial_snake,
 )
 
 

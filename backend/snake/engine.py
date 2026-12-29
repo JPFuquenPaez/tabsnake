@@ -16,13 +16,12 @@ step and encode together per tick — which this engine implements.
 from __future__ import annotations
 
 import random
-from collections import deque
 from dataclasses import dataclass, field
 
 from .rules import (
     CANONICAL_MOVE_ORDER,
-    MOVES,
     MOVE_DIRS,
+    MOVES,
     OPPOSITE,
     OUTCOME_ALIVE,
     OUTCOME_DEAD,
@@ -33,7 +32,6 @@ from .rules import (
     derive_board_seed,
     initial_snake,
 )
-
 
 # ---------------------------------------------------------------------------
 # The sealed transition function (design §2)
@@ -215,7 +213,6 @@ class Board:
             self.apples_eaten += 1
             self.steps_since_apple = 0
             self.apple = None
-            free = self._free_cells()
             won_fill = len(self.snake) + len(self.rules.obstacles) >= self.rules.n_cells
             if won_fill or (
                 self.rules.food_target is not None and self.apples_eaten >= self.rules.food_target

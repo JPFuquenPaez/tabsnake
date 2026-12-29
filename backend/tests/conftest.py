@@ -9,7 +9,7 @@ import pytest
 # Ensure the repo root is importable when tests run from anywhere.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.snake.rules import RulesConfig  # noqa: E402
+from backend.snake.rules import RulesConfig
 
 
 @pytest.fixture

@@ -13,13 +13,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.orchestrator import GameOrchestrator  # noqa: E402
-from backend.snake.rules import MOVES, RulesConfig  # noqa: E402
-from backend.snake.tabicl_runner import (  # noqa: E402
+from backend.orchestrator import GameOrchestrator
+from backend.snake.rules import MOVES, RulesConfig
+from backend.snake.tabicl_runner import (
     BatchDecision,
     make_batch_identity,
 )
-from backend.storage.models import SessionRecord  # noqa: E402
+from backend.storage.models import SessionRecord
 
 
 class FakeWorker:

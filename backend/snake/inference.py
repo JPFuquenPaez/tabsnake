@@ -50,7 +50,7 @@ def _default_device() -> str:
         mps = getattr(torch.backends, "mps", None)
         if mps is not None and mps.is_available():
             return "mps"
-    except Exception:  # noqa: BLE001 — torch missing/unusable → CPU
+    except Exception:  # noqa: BLE001, S110 — torch missing/unusable → CPU
         pass
     return "cpu"
 
@@ -98,7 +98,7 @@ def mps_guard(estimator: Any) -> Any:
         if callable(original):
             try:
                 setattr(estimator, name, _locked(original))
-            except (AttributeError, TypeError):  # noqa: BLE001 — leave unwrapped
+            except (AttributeError, TypeError):
                 pass
     return estimator
 
@@ -122,7 +122,6 @@ def runtime_info() -> dict[str, Any]:
         return info
     try:
         from huggingface_hub import constants, hf_hub_download
-        from huggingface_hub.utils import EntryNotFoundError, LocalEntryNotFoundError
 
         info["weights_dir"] = str(constants.HF_HUB_CACHE)
         try:
@@ -133,9 +132,9 @@ def runtime_info() -> dict[str, Any]:
             )
             info["checkpoint_cached"] = True
             info["checkpoint_path"] = str(path)
-        except (EntryNotFoundError, LocalEntryNotFoundError, Exception):  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110 — checkpoint not cached yet
             pass
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 — runtime info stays best-effort
         pass
     if d == "mps":
         info["mps_note"] = _MPS_NOTE
