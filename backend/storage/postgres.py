@@ -25,6 +25,7 @@ _SCHEMA_DDL = [
         id UUID PRIMARY KEY,
         schema_version TEXT NOT NULL,
         strategy TEXT NOT NULL,
+        rules_config JSONB,
         n_examples INT NOT NULL,
         n_features INT NOT NULL,
         class_balance JSONB NOT NULL,
@@ -167,11 +168,12 @@ class PostgresRepository:
         async with maker() as session:
             await session.execute(
                 text(
-                    """INSERT INTO contexts (id, schema_version, strategy, n_examples,
-                       n_features, class_balance, storage_uri, built_at, warnings, aliases,
-                       partitions, holdout_size, calibration_size, metrics, tabicl_version,
-                       checkpoint, device)
-                       VALUES (CAST(:id AS UUID), :schema_version, :strategy, :n_examples,
+                    """INSERT INTO contexts (id, schema_version, strategy, rules_config,
+                       n_examples, n_features, class_balance, storage_uri, built_at, warnings,
+                       aliases, partitions, holdout_size, calibration_size, metrics,
+                       tabicl_version, checkpoint, device)
+                       VALUES (CAST(:id AS UUID), :schema_version, :strategy,
+                       CAST(:rules_config AS JSONB), :n_examples,
                        :n_features, CAST(:class_balance AS JSONB), :storage_uri,
                        CAST(:built_at AS TIMESTAMPTZ), CAST(:warnings AS JSONB),
                        CAST(:aliases AS JSONB), CAST(:partitions AS JSONB), :holdout_size,
@@ -181,6 +183,7 @@ class PostgresRepository:
                 ),
                 {
                     **d,
+                    "rules_config": _json(d["rules_config"]),
                     "class_balance": _json(d["class_balance"]),
                     "warnings": _json(d["warnings"]),
                     "aliases": _json(d["aliases"]),
@@ -386,7 +389,7 @@ def _row_to_context(row: Any) -> ContextRecord:
     import json as _j
 
     m = dict(row._mapping)
-    for k in ("class_balance", "warnings", "aliases", "partitions", "metrics"):
+    for k in ("class_balance", "warnings", "aliases", "partitions", "metrics", "rules_config"):
         if isinstance(m.get(k), str):
             m[k] = _j.loads(m[k])
     return ContextRecord.from_dict(m)

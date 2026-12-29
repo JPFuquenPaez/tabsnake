@@ -39,6 +39,13 @@ class TestSchemaContract:
         assert "CREATE TABLE IF NOT EXISTS leaderboard" in SCHEMA_TEXT
         assert "n_sessions INT" in SCHEMA_TEXT
 
+    def test_contexts_table_records_its_rules(self):
+        """A context's features and labels are rules-dependent (wrap,
+        walls, board size) — the schema must persist the rules the context
+        was built under, or the mismatch guard at session start is
+        unenforceable."""
+        assert "rules_config JSONB" in SCHEMA_TEXT
+
     def test_session_id_stays_uuid(self):
         """SessionRecord ids are uuid4 strings — those casts must stay."""
         assert "id UUID PRIMARY KEY" in SCHEMA_TEXT

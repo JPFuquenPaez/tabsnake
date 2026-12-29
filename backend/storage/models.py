@@ -30,6 +30,11 @@ class ContextRecord:
     id: str = field(default_factory=new_id)
     schema_version: str = SCHEMA_VERSION
     strategy: str = "teacher-v1"
+    # The rules this context was built under: features AND teacher labels are
+    # functions of the rules (wrap geometry, walls, board size, step limit).
+    # Guards sessions against replaying a context against different rules.
+    # Legacy contexts (built before this field) default to empty — unchecked.
+    rules_config: dict[str, Any] = field(default_factory=dict)
     n_examples: int = 0
     n_features: int = 0
     class_balance: dict[str, int] = field(default_factory=dict)

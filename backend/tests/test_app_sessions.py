@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend import app as app_module  # noqa: E402
 from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION  # noqa: E402
-from backend.snake.rules import MOVES  # noqa: E402
+from backend.snake.rules import MOVES, RulesConfig  # noqa: E402
 from backend.snake.tabicl_runner import (  # noqa: E402
     BatchDecision,
     make_batch_identity,
@@ -171,3 +171,53 @@ class TestSessionCreation:
             warm_context_version(FAKE_CTX_ID, 8, 0.9),
             warm_context_version(FAKE_CTX_ID, 16, 0.9),
         ]
+
+
+class TestRulesCoupling:
+    """A context's features and labels are functions of the rules — the
+    wrap-mismatch guard (design §4.2 rules contract)."""
+
+    async def test_session_rejects_a_context_built_for_other_rules(self, api):
+        """Regression: a context built under one rule set could drive a
+        session under another (wrap vs solid walls, board size, step
+        limit) — the model would read features from a different game."""
+        api.repo.contexts[FAKE_CTX_ID].rules_config = RulesConfig(
+            width=5, height=11, step_limit=50
+        ).to_dict()
+        resp = await api.client.post("/api/v1/sessions", params={**SESSION_PARAMS, "wrap": True})
+        assert resp.status_code == 409, resp.text
+        assert "different rules" in resp.json()["detail"]
+        assert "wrap" in resp.json()["detail"]
+
+    async def test_matching_rules_are_accepted(self, api):
+        api.repo.contexts[FAKE_CTX_ID].rules_config = RulesConfig(
+            width=5, height=11, step_limit=50
+        ).to_dict()
+        resp = await api.client.post("/api/v1/sessions", params=SESSION_PARAMS)
+        assert resp.status_code == 200, resp.text
+
+    async def test_legacy_context_without_recorded_rules_still_works(self, api):
+        """Contexts built before rules were recorded cannot be checked —
+        they must pass through (the fake context has no rules_config)."""
+        resp = await api.client.post("/api/v1/sessions", params=SESSION_PARAMS)
+        assert resp.status_code == 200, resp.text
+
+
+class TestContextBuild:
+    async def test_built_contexts_record_their_rules(self, monkeypatch):
+        """Regression: ContextRecord never stored the rules it was built
+        under, so no later check could detect a rules mismatch."""
+        from types import SimpleNamespace as _NS
+
+        class _FakeArtifacts:
+            def save_npz(self, rel, **arrays):
+                return f"fake://{rel}"
+
+        monkeypatch.setattr(app_module, "artifacts", _FakeArtifacts())
+        rules = RulesConfig(width=5, height=11, start_head=(2, 2), step_limit=40)
+        ctx = await app_module._build_context_artifact(
+            rules=rules, n_episodes=20, total_budget=120, max_class_share=0.4, seed=7,
+        )
+        assert ctx.rules_config == rules.to_dict()
+        # and the record round-trips through to_dict/from_dict
+        assert _NS(**ctx.to_dict()).rules_config == rules.to_dict()

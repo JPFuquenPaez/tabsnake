@@ -125,6 +125,7 @@ async def _build_context_artifact(
         id=ctx_id,
         schema_version=res.schema_version,
         strategy=res.strategy,
+        rules_config=rules.to_dict(),
         n_examples=res.n_examples,
         n_features=N_FEATURES,
         class_balance=res.class_balance,
@@ -259,8 +260,26 @@ async def start_session(
     if ctx.schema_version != SCHEMA_VERSION:
         raise HTTPException(409, "context schema version mismatch — rebuild the context")
 
-    X, y = await _load_context_arrays(context_id)
     rules = RulesConfig(width=width, height=height, step_limit=step_limit, wrap=wrap)
+
+    # Rules coupling guard: the encoder's features and the teacher's labels
+    # are functions of the rules (wrap geometry, walls, board size, step
+    # limit). A context built under different rules must not drive a
+    # session — the model would be reading features from a different game.
+    # Legacy contexts (built before rules were recorded) cannot be checked
+    # and pass through.
+    recorded_rules = getattr(ctx, "rules_config", None) or {}
+    if recorded_rules:
+        session_rules = rules.to_dict()
+        differing = sorted(k for k in recorded_rules if session_rules.get(k) != recorded_rules[k])
+        if differing:
+            raise HTTPException(
+                409,
+                f"context was built for different rules (differs in: {', '.join(differing)}) — "
+                "rebuild the context for these session rules",
+            )
+
+    X, y = await _load_context_arrays(context_id)
 
     sess = SessionRecord(
         id=new_id(),
