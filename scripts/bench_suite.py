@@ -31,6 +31,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+# piped stdout is block-buffered — a killed run would lose every stage print.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+
 
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -199,7 +203,17 @@ async def main() -> None:
     import httpx
 
     from backend import app as app_module
-    from backend.snake.inference import runtime_info
+    from backend.snake.inference import PINNED_CLASSIFIER_CKPT, TABICL_HF_REPO, runtime_info
+
+    if ctx_record is not None:
+        # prefetch the checkpoint explicitly: its one-time download cost is
+        # then visible (and cached) instead of hiding inside session start
+        t0 = time.perf_counter()
+        from huggingface_hub import hf_hub_download
+
+        hf_hub_download(repo_id=TABICL_HF_REPO, filename=PINNED_CLASSIFIER_CKPT)
+        print(f"checkpoint ready ({PINNED_CLASSIFIER_CKPT}) in {time.perf_counter() - t0:.1f}s "
+              f"(cached after the first run)")
 
     runtime = runtime_info()
     meta = {
