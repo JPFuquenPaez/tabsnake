@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -784,40 +786,99 @@ async def health() -> dict:
 # WebSocket streaming (design §4.10) — coalesced frames
 # ---------------------------------------------------------------------------
 
-_ws_clients: dict[str, list[WebSocket]] = {}
+
+@dataclass
+class _WSClient:
+    """One socket's mailbox: the newest frame only (coalescing) plus an
+    ordered queue for every other event (never dropped, never reordered)."""
+
+    ws: WebSocket
+    signal: asyncio.Event = field(default_factory=asyncio.Event)
+    idle: asyncio.Event = field(default_factory=asyncio.Event)
+    latest_frame: dict | None = None
+    ordered: deque[dict] = field(default_factory=deque)
+    task: asyncio.Task | None = None
+    closed: bool = False
+
+
+_ws_clients: dict[str, list[_WSClient]] = {}
+
+
+def _ws_register(session_id: str, ws: WebSocket) -> _WSClient:
+    """Subscribe a socket: register its mailbox and start its writer task."""
+    client = _WSClient(ws=ws)
+    client.idle.set()
+    client.task = asyncio.create_task(_ws_writer(session_id, client))
+    _ws_clients.setdefault(session_id, []).append(client)
+    return client
+
+
+def _ws_unregister(session_id: str, client: _WSClient) -> None:
+    """Unsubscribe: wake + cancel the writer, drop it from the registry."""
+    client.closed = True
+    client.signal.set()  # wake the writer so it can observe `closed`
+    clients = _ws_clients.get(session_id, [])
+    if client in clients:
+        clients.remove(client)
+    # never cancel the task we are RUNNING on (the writer drops itself here
+    # when its socket dies — it returns on its own)
+    if (
+        client.task is not None
+        and not client.task.done()
+        and client.task is not asyncio.current_task()
+    ):
+        client.task.cancel()
+
+
+async def _ws_writer(session_id: str, client: _WSClient) -> None:
+    """Drain one client's mailbox: ordered events first, then the newest
+    frame. A frame arriving while one is in flight REPLACES any unsent one
+    — a lagging client sees frame drops, never a stale frame queue, and it
+    never delays the other clients (each socket has its own writer).
+    Non-frame events are always delivered in order; simulation actions are
+    never at risk regardless (they live in the engine + applied_actions)."""
+    while not client.closed:
+        await client.signal.wait()
+        client.signal.clear()
+        while not client.closed and (client.ordered or client.latest_frame is not None):
+            if client.ordered:
+                event = client.ordered.popleft()
+            else:
+                event = client.latest_frame
+                client.latest_frame = None
+            try:
+                await asyncio.wait_for(client.ws.send_json(event), timeout=5.0)
+            except Exception:  # noqa: BLE001 — dead/slow clients are dropped
+                _ws_unregister(session_id, client)
+                return
+        client.idle.set()
 
 
 def _broadcast_event(session_id: str, event: dict) -> None:
     """Fan out orchestrator events to subscribed WebSockets.
 
-    Called from the orchestrator thread — schedules sends on the loop. Frames
-    may be COALESCED under client lag; simulation actions are never dropped
-    (they live in the engine + applied_actions).
+    Called on the event loop (the orchestrator is an asyncio task). Frame
+    events COALESCE per client — only the newest unsent frame is kept when
+    a client lags; every other event is queued in order and never dropped.
+    Simulation actions are never dropped regardless (they live in the
+    engine + applied_actions).
     """
     clients = _ws_clients.get(session_id, [])
     if not clients:
         return
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_fanout(session_id, event))
+        asyncio.get_running_loop()
     except RuntimeError:
-        pass
-
-
-async def _fanout(session_id: str, event: dict) -> None:
-    dead: list[WebSocket] = []
-    clients = _ws_clients.get(session_id, [])
-    # coalescing: keep only the newest frame per client when queue backs up
-    for ws in clients:
-        try:
-            await asyncio.wait_for(ws.send_json(event), timeout=5.0)
-        except Exception:  # noqa: BLE001 — slow/dead clients are dropped
-            dead.append(ws)
-    for ws in dead:
-        try:
-            _ws_clients.get(session_id, []).remove(ws)
-        except (ValueError, KeyError):
-            pass
+        return  # not on the loop's thread — nothing can be scheduled here
+    for client in clients:
+        if client.closed:
+            continue
+        client.idle.clear()
+        if event.get("type") == "frames":
+            client.latest_frame = event
+        else:
+            client.ordered.append(event)
+        client.signal.set()
 
 
 @app.websocket("/api/v1/sessions/{sess_id}/stream")
@@ -828,7 +889,7 @@ async def session_stream(ws: WebSocket, sess_id: str) -> None:
         await ws.send_json({"type": "error", "error": "session not found"})
         await ws.close()
         return
-    _ws_clients.setdefault(sess_id, []).append(ws)
+    client = _ws_register(sess_id, ws)
     try:
         # initial state snapshot
         await ws.send_json({
@@ -861,7 +922,4 @@ async def session_stream(ws: WebSocket, sess_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        try:
-            _ws_clients.get(sess_id, []).remove(ws)
-        except (ValueError, KeyError):
-            pass
+        _ws_unregister(sess_id, client)
