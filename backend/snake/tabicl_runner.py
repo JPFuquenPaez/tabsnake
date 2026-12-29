@@ -112,6 +112,19 @@ def warm_context_version(context_id: str, n_estimators: int, temperature: float)
     return f"{context_id}#ne{n_estimators}#t{temperature}"
 
 
+def parse_warm_context_version(key: str) -> tuple[str, int, float]:
+    """Inverse of warm_context_version: '<context_id>#ne<n>#t<t>' →
+    (context_id, n_estimators, temperature). Context ids never contain '#'
+    (uuid4/new_id strings), so splitting on the two suffix markers is exact."""
+    try:
+        ctx_id, ne_s, t_s = key.rsplit("#", 2)
+        if not ne_s.startswith("ne") or not t_s.startswith("t"):
+            raise ValueError
+        return ctx_id, int(ne_s[2:]), float(t_s[1:])
+    except ValueError:
+        raise ValueError(f"malformed warm-context key: {key!r}") from None
+
+
 class SnakeInferenceWorker:
     """Warm worker: prepare_context() once per context version, then serve
     batched predict calls against the retained estimator + KV cache.

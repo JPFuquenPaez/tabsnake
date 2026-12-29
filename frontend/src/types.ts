@@ -152,9 +152,18 @@ export interface LeaderboardRow {
   outcomes: { apples: number; survival: number; dead: number; step_limit: number; won: number };
   n_boards: number;
   seed_suite: number;
+  rules?: { width: number; height: number; wrap: boolean };
+  context_id?: string;
   mask_interventions?: number;
   fallbacks?: number;
   note?: string;
+}
+
+export interface LeaderboardError {
+  source: string;
+  context?: string;
+  policy?: string;
+  error: string;
 }
 
 export interface CalibrationReport {

@@ -5,6 +5,7 @@ import type {
   CalibrationReport,
   ContextRecord,
   EpisodeRecord,
+  LeaderboardError,
   LeaderboardRow,
   MonitoringPayload,
   ReplayResponse,
@@ -137,7 +138,12 @@ export function episodeExplain(compositeId: string, tick: number) {
 // -- leaderboard / monitoring / health ----------------------------------------
 
 export function leaderboard(params: { seed_suite?: number; n_boards?: number; max_ticks?: number }) {
-  return request<{ leaderboard: LeaderboardRow[]; seed_suite: number; n_boards: number }>(
+  return request<{
+    leaderboard: LeaderboardRow[];
+    seed_suite: number;
+    n_boards: number;
+    errors?: LeaderboardError[];
+  }>(
     `/leaderboard${qs(params)}`,
   );
 }

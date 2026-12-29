@@ -34,12 +34,17 @@ from .snake.context import (
     ContextBuildResult,
     generate_examples,
 )
-from .snake.encoder import N_FEATURES, SCHEMA_VERSION
+from .snake.encoder import N_FEATURES, SCHEMA_VERSION, encode_state
 from .snake.explain import get_shap_values, shap_available
 from .snake.inference import PINNED_CLASSIFIER_CKPT, PINNED_TABICL_VERSION, runtime_info
 from .snake.policies import ALL_POLICIES
-from .snake.rules import MOVES, RulesConfig
-from .snake.tabicl_runner import SnakeInferenceWorker, run_model_call, warm_context_version
+from .snake.rules import CANONICAL_MOVE_ORDER, MOVES, OPPOSITE, RulesConfig
+from .snake.tabicl_runner import (
+    SnakeInferenceWorker,
+    parse_warm_context_version,
+    run_model_call,
+    warm_context_version,
+)
 from .storage.factory import build_storage
 from .storage.jsonstore import ArtifactStore
 from .storage.models import ContextRecord, SessionRecord, new_id, now_iso
@@ -505,117 +510,170 @@ async def leaderboard(seed_suite: int = Query(7, ge=0),
                      max_ticks: int = Query(200, ge=10, le=2000)) -> dict:
     """Showdown comparison across policies on a FIXED seed suite (design §1.4/§4.8).
 
-    Baselines (random, teacher) run here; TabICL policies run via live sessions,
-    but we can also run quick TabICL evaluations over the suite using the warm
-    context when available. Same seeds across policies — the comparison is fair.
+    Baselines (random, majority, teacher) run here; TabICL policies run via
+    live sessions, but we can also run quick TabICL evaluations over the
+    suite using warm contexts when available. Same seeds across policies —
+    the comparison is fair. Every warm context is evaluated under ITS OWN
+    recorded rules (features and teacher labels are rules-dependent), with
+    baselines run once per distinct rule set so each comparison stays
+    apples-to-apples. Evaluation failures are collected into `errors`,
+    never swallowed.
     """
-    loop = asyncio.get_running_loop()
-    rules = RulesConfig()
+    from .snake.engine import Board
+    from .snake.teacher import teacher_move
 
-    def _run_baselines() -> list[dict]:
+    loop = asyncio.get_running_loop()
+    errors: list[dict] = []
+    rows: list[dict] = []
+
+    def _board_seed(board_i: int) -> int:
+        return (seed_suite * 1_000_003 + board_i * 7_919 + 42) % (2**31 - 1)
+
+    def _add_totals(totals: dict, board: Board) -> None:
+        totals["apples"] += board.apples_eaten
+        totals["survival"] += board.tick
+        totals[board.outcome if board.outcome in ("dead", "step_limit", "won") else "dead"] += 1
+
+    def _row(policy: str, rules: RulesConfig, totals: dict, **extra: Any) -> dict:
+        return {
+            "policy": policy,
+            "mean_apples": totals["apples"] / n_boards,
+            "mean_survival": totals["survival"] / n_boards,
+            "outcomes": totals,
+            "n_boards": n_boards,
+            "seed_suite": seed_suite,
+            "rules": {"width": rules.width, "height": rules.height, "wrap": rules.wrap},
+            **extra,
+        }
+
+    def _run_baselines(rules: RulesConfig) -> list[dict]:
         import random as _r
 
         out = []
         for name, chooser in (
             ("random", lambda b, rng: rng.choice(
-                [m for m in ("up", "down", "left", "right") if m != {
-                    "up": "down", "down": "up", "left": "right", "right": "left"
-                }[b.direction]]
+                [m for m in ("up", "down", "left", "right") if m != OPPOSITE[b.direction]]
             )),
-            ("teacher", lambda b, rng: None),  # replaced below
+            ("teacher", lambda b, rng: teacher_move(rules, b)),
         ):
-            if name == "teacher":
-                from .snake.teacher import teacher_move
-
-                chooser = lambda b, rng: teacher_move(rules, b)
             rng = _r.Random(seed_suite)
             totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
             for board_i in range(n_boards):
-                seed = (seed_suite * 1_000_003 + board_i * 7_919 + 42) % (2**31 - 1)
-                from .snake.engine import Board
-
-                b = Board(rules, board_i, seed)
+                b = Board(rules, board_i, _board_seed(board_i))
                 while b.alive and b.tick < max_ticks:
-                    mv = chooser(b, rng)
-                    b.step(mv)
-                totals["apples"] += b.apples_eaten
-                totals["survival"] += b.tick
-                totals[b.outcome if b.outcome in ("dead", "step_limit", "won") else "dead"] += 1
-            out.append({
-                "policy": name,
-                "mean_apples": totals["apples"] / n_boards,
-                "mean_survival": totals["survival"] / n_boards,
-                "outcomes": totals,
-                "n_boards": n_boards,
-                "seed_suite": seed_suite,
-            })
+                    b.step(chooser(b, rng))
+                _add_totals(totals, b)
+            out.append(_row(name, rules, totals))
         return out
 
-    rows = await loop.run_in_executor(None, _run_baselines)
+    def _run_majority(rules: RulesConfig, move: str, ctx_id: str) -> dict:
+        totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+        for board_i in range(n_boards):
+            b = Board(rules, board_i, _board_seed(board_i))
+            while b.alive and b.tick < max_ticks:
+                b.step(move)
+            _add_totals(totals, b)
+        return _row(
+            "majority", rules, totals,
+            context_id=ctx_id,
+            note=f"always plays '{move}' — the context's majority teacher label",
+        )
 
-    # TabICL policies: evaluate on the SAME seed suite if a warm context exists.
-    for policy_name in ALL_POLICIES:
-        warm_ids = list(worker.registry.keys())
-        if not warm_ids:
-            break
-        ctx_id = warm_ids[0]
-        warm = worker.registry[ctx_id]
-        X, y = _context_cache.get(ctx_id, (None, None))
+    def _run_tabicl(policy: str, warm: Any, rules: RulesConfig, ctx_id: str) -> dict:
+        from .snake.policies import apply_policy
 
-        def _run_tabicl(policy: str = policy_name, warm: Any = warm) -> dict:
-            from backend.snake.encoder import encode_state
+        totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+        interventions = 0
+        fallbacks = 0
+        # Boards advance in LOCKSTEP with ONE batched predict per tick —
+        # per-board single-row predicts overwhelmed the Metal shader
+        # compiler (MPSLibrary assertion crash) and were ~n_boards× slower.
+        boards = [Board(rules, i, _board_seed(i)) for i in range(n_boards)]
+        classes = [str(c) for c in warm.estimator.classes_]
+        feats = _feat_names()
+        while any(b.alive and b.tick < max_ticks for b in boards):
+            live = [b for b in boards if b.alive and b.tick < max_ticks]
+            X = np.asarray([[encode_state(rules, b)[f] for f in feats] for b in live])
+            probas = np.asarray(warm.estimator.predict_proba(X))
+            for b, row in zip(live, probas):
+                pmap = {m: float(row[j]) for j, m in enumerate(classes)}
+                for m in ("up", "down", "left", "right"):
+                    pmap.setdefault(m, 0.0)
+                d = apply_policy(rules, b, pmap, policy)
+                interventions += d.mask_intervened
+                fallbacks += d.fallback_used
+                b.step(d.applied_move)
+        for b in boards:
+            _add_totals(totals, b)
+        return _row(
+            policy, rules, totals,
+            context_id=ctx_id,
+            mask_interventions=interventions,
+            fallbacks=fallbacks,
+            note="mask interventions and fallbacks counted separately from raw skill",
+        )
 
-            from .snake.engine import Board
-            from .snake.policies import apply_policy
+    warm_keys = list(worker.registry.keys())
+    if not warm_keys:
+        rows.extend(await loop.run_in_executor(None, _run_baselines, RulesConfig()))
+        await storage.repo.save_leaderboard(rows)
+        return {
+            "leaderboard": rows, "seed_suite": seed_suite,
+            "n_boards": n_boards, "errors": errors,
+        }
 
-            totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
-            interventions = 0
-            fallbacks = 0
-            # Boards advance in LOCKSTEP with ONE batched predict per tick —
-            # per-board single-row predicts overwhelmed the Metal shader
-            # compiler (MPSLibrary assertion crash) and were ~n_boards× slower.
-            boards = [
-                Board(rules, i, (seed_suite * 1_000_003 + i * 7_919 + 42) % (2**31 - 1))
-                for i in range(n_boards)
-            ]
-            classes = [str(c) for c in warm.estimator.classes_]
-            while any(b.alive and b.tick < max_ticks for b in boards):
-                live = [b for b in boards if b.alive and b.tick < max_ticks]
-                X = np.asarray(
-                    [[encode_state(rules, b)[f] for f in _feat_names()] for b in live]
-                )
-                probas = np.asarray(warm.estimator.predict_proba(X))
-                for b, row in zip(live, probas):
-                    pmap = {m: float(row[j]) for j, m in enumerate(classes)}
-                    for m in ("up", "down", "left", "right"):
-                        pmap.setdefault(m, 0.0)
-                    d = apply_policy(rules, b, pmap, policy)
-                    interventions += d.mask_intervened
-                    fallbacks += d.fallback_used
-                    b.step(d.applied_move)
-            for b in boards:
-                totals["apples"] += b.apples_eaten
-                totals["survival"] += b.tick
-                totals[b.outcome if b.outcome in ("dead", "step_limit", "won") else "dead"] += 1
-            return {
-                "policy": policy_name,
-                "mean_apples": totals["apples"] / n_boards,
-                "mean_survival": totals["survival"] / n_boards,
-                "outcomes": totals,
-                "n_boards": n_boards,
-                "seed_suite": seed_suite,
-                "mask_interventions": interventions,
-                "fallbacks": fallbacks,
-                "note": "mask interventions and fallbacks counted separately from raw skill",
-            }
-
+    # Every warm context, each under its own recorded rules; baselines once
+    # per distinct rule set.
+    baseline_keys_run: set[str] = set()
+    for warm_key in warm_keys:
         try:
-            rows.append(await run_model_call(_run_tabicl))
-        except Exception:  # noqa: BLE001 — TabICL rows are best-effort here
+            ctx_id, _, _ = parse_warm_context_version(warm_key)
+        except ValueError as exc:
+            errors.append({"source": "registry", "context": warm_key, "error": str(exc)})
             continue
+        ctx = await storage.repo.get_context(ctx_id)
+        if ctx is None:
+            errors.append({
+                "source": "context", "context": ctx_id,
+                "error": "warm context is missing from storage",
+            })
+            continue
+        recorded = getattr(ctx, "rules_config", None) or {}
+        rules = RulesConfig.from_dict(recorded) if recorded else RulesConfig()
+        rules_key = str(rules.to_dict())
+
+        if rules_key not in baseline_keys_run:
+            baseline_keys_run.add(rules_key)
+            rows.extend(await loop.run_in_executor(None, _run_baselines, rules))
+
+        balance = getattr(ctx, "class_balance", None) or {}
+        if balance:
+            majority_move = max(CANONICAL_MOVE_ORDER, key=lambda m: balance.get(m, 0))
+            try:
+                rows.append(
+                    await loop.run_in_executor(None, _run_majority, rules, majority_move, ctx_id)
+                )
+            except Exception as exc:  # noqa: BLE001 — best-effort, but REPORTED
+                errors.append({
+                    "source": "majority", "context": ctx_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+
+        warm = worker.registry[warm_key]
+        for policy_name in ALL_POLICIES:
+            try:
+                rows.append(await run_model_call(_run_tabicl, policy_name, warm, rules, ctx_id))
+            except Exception as exc:  # noqa: BLE001 — best-effort, but REPORTED
+                errors.append({
+                    "source": "tabicl", "context": ctx_id, "policy": policy_name,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
 
     await storage.repo.save_leaderboard(rows)
-    return {"leaderboard": rows, "seed_suite": seed_suite, "n_boards": n_boards}
+    return {
+        "leaderboard": rows, "seed_suite": seed_suite,
+        "n_boards": n_boards, "errors": errors,
+    }
 
 
 def _feat_names() -> list[str]:
@@ -646,8 +704,6 @@ async def calibration(
             f"no warm estimator for n_estimators={n_estimators}, "
             f"temperature={temperature} — start a session with that config first",
         )
-    loop = asyncio.get_running_loop()
-
     # calibration rows are stored in the artifact
     ctx = await storage.repo.get_context(ctx_id)
     if ctx is None:

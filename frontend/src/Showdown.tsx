@@ -3,13 +3,14 @@
 
 import { useState } from "react";
 import { leaderboard } from "./api";
-import type { LeaderboardRow } from "./types";
+import type { LeaderboardError, LeaderboardRow } from "./types";
 
 export function Showdown() {
   const [seedSuite, setSeedSuite] = useState(7);
   const [nBoards, setNBoards] = useState(36);
   const [maxTicks, setMaxTicks] = useState(200);
   const [rows, setRows] = useState<LeaderboardRow[] | null>(null);
+  const [lbErrors, setLbErrors] = useState<LeaderboardError[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -19,6 +20,7 @@ export function Showdown() {
     try {
       const res = await leaderboard({ seed_suite: seedSuite, n_boards: nBoards, max_ticks: maxTicks });
       setRows(res.leaderboard);
+      setLbErrors(res.errors ?? []);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -33,9 +35,10 @@ export function Showdown() {
       <div className="card">
         <h3>Showdown — fixed seed suite</h3>
         <p className="muted">
-          Every policy plays the same boards (seed suite {seedSuite}). Random and teacher run
-          headlessly; TabICL policies need a warm context (start a session first). Mask
-          interventions and fallbacks are counted separately from raw skill.
+          Every policy plays the same boards (seed suite {seedSuite}). Random, majority and
+          teacher run headlessly; TabICL policies need a warm context (start a session first) —
+          each warm context is evaluated under its own rules. Mask interventions and fallbacks
+          are counted separately from raw skill.
         </p>
         <div className="launch-grid">
           <label>
@@ -60,6 +63,19 @@ export function Showdown() {
         {err && <div className="error">{err}</div>}
       </div>
 
+      {lbErrors.length > 0 && (
+        <div className="card">
+          <h3>Evaluation errors</h3>
+          {lbErrors.map((e, i) => (
+            <div key={i} className="error">
+              {e.source}
+              {e.context ? ` · ${e.context}` : ""}
+              {e.policy ? ` · ${e.policy}` : ""}: {e.error}
+            </div>
+          ))}
+        </div>
+      )}
+
       {sorted && (
         <div className="card">
           <h3>Leaderboard — seed suite {seedSuite} · {sorted[0]?.n_boards} boards</h3>
@@ -79,10 +95,16 @@ export function Showdown() {
             </thead>
             <tbody>
               {sorted.map((r, i) => (
-                <tr key={r.policy} className={r.policy === "teacher" ? "teacher-row" : ""}>
+                <tr key={`${r.policy}-${r.context_id ?? "base"}`} className={r.policy === "teacher" ? "teacher-row" : ""}>
                   <td>{i + 1}</td>
                   <td>
                     <b>{r.policy}</b>
+                    {r.rules && (
+                      <div className="muted small">
+                        {r.rules.width}×{r.rules.height}
+                        {r.rules.wrap ? " · wrap" : ""}
+                      </div>
+                    )}
                     {r.note && <div className="muted small">{r.note}</div>}
                   </td>
                   <td className="num">{r.mean_apples.toFixed(2)}</td>

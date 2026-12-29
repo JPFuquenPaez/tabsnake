@@ -76,6 +76,20 @@ class TestWarmContextVersion:
         assert base != warm_context_version("ctx", 8, 1.5)
         assert base != warm_context_version("other", 8, 0.9)
 
+    def test_parse_round_trips(self):
+        from backend.snake.tabicl_runner import parse_warm_context_version
+
+        for ctx_id, ne, t in (("ctx", 8, 0.9), ("uuid-4-2", 16, 1.5), ("x", 1, 3.0)):
+            key = warm_context_version(ctx_id, ne, t)
+            assert parse_warm_context_version(key) == (ctx_id, ne, t)
+
+    def test_parse_rejects_malformed_keys(self):
+        from backend.snake.tabicl_runner import parse_warm_context_version
+
+        for bad in ("", "ctx", "ctx#ne8", "ctx#8#t0.9", "ctx#nez#t0.9", "ctx#ne8#x0.9"):
+            with pytest.raises(ValueError, match="malformed warm-context key"):
+                parse_warm_context_version(bad)
+
 
 class TestRegistrySeparation:
     async def test_two_configs_do_not_overwrite(self, worker):
