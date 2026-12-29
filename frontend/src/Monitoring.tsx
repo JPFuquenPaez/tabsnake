@@ -5,6 +5,11 @@ import { useEffect, useState } from "react";
 import { monitoring } from "./api";
 import type { MonitoringPayload } from "./types";
 
+// Stat values may be objects (worker.contexts is a dict of warm estimators) —
+// String() alone would render "[object Object]".
+const fmt = (v: unknown): string =>
+  v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
+
 export function Monitoring() {
   const [data, setData] = useState<MonitoringPayload | null>(null);
   const [err, setErr] = useState("");
@@ -41,7 +46,7 @@ export function Monitoring() {
             {Object.entries(data.runtime).map(([k, v]) => (
               <div key={k} className="stat">
                 <div className="stat-label">{k}</div>
-                <div className="stat-value">{String(v)}</div>
+                <div className="stat-value">{fmt(v)}</div>
               </div>
             ))}
           </div>
@@ -59,7 +64,7 @@ export function Monitoring() {
             {Object.entries(data.worker).map(([k, v]) => (
               <div key={k} className="stat">
                 <div className="stat-label">{k}</div>
-                <div className="stat-value">{String(v)}</div>
+                <div className="stat-value">{fmt(v)}</div>
               </div>
             ))}
           </div>
