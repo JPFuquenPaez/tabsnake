@@ -38,7 +38,7 @@ from .snake.encoder import N_FEATURES, SCHEMA_VERSION
 from .snake.explain import get_shap_values, shap_available
 from .snake.inference import PINNED_CLASSIFIER_CKPT, PINNED_TABICL_VERSION, runtime_info
 from .snake.policies import ALL_POLICIES
-from .snake.rules import RulesConfig
+from .snake.rules import MOVES, RulesConfig
 from .snake.tabicl_runner import SnakeInferenceWorker, run_model_call, warm_context_version
 from .storage.factory import build_storage
 from .storage.jsonstore import ArtifactStore
@@ -189,7 +189,6 @@ async def context_sample(ctx_id: str, n: int = Query(5, ge=1, le=20)) -> dict:
     data = artifacts.load_npz(ctx.storage_uri)
     X, y = data["X_context"], data["y_context"]
     from .snake.encoder import FEATURES_V1
-    from .snake.rules import MOVES
 
     feats = list(FEATURES_V1)
     idx = np.linspace(0, len(X) - 1, min(n, len(X))).astype(int).tolist()
@@ -633,15 +632,22 @@ async def calibration(
         order = [str(c) for c in warm.estimator.classes_]
         preds = [order[i] for i in proba.argmax(axis=1)]
         true = [MOVES[i] for i in ycal]
-        # reliability buckets by predicted confidence
-        buckets: dict[str, list[float]] = {}
+        # Reliability buckets by predicted confidence. bucket is the bin's
+        # LOWER BOUND (floor(conf*10)); mean_confidence is the mean of the
+        # confidences actually in that bin — not the label.
+        buckets: dict[str, list[tuple[float, float]]] = {}
         for p, t, pr_row in zip(preds, true, proba):
             conf = float(pr_row.max())
             bucket = f"{int(conf * 10) / 10:.1f}"
             buckets.setdefault(bucket, [])
-            buckets[bucket].append(1.0 if p == t else 0.0)
+            buckets[bucket].append((conf, 1.0 if p == t else 0.0))
         curve = [
-            {"bucket": b, "mean_confidence": float(b), "accuracy": sum(v) / len(v), "n": len(v)}
+            {
+                "bucket": b,
+                "mean_confidence": sum(c for c, _ in v) / len(v),
+                "accuracy": sum(hit for _, hit in v) / len(v),
+                "n": len(v),
+            }
             for b, v in sorted(buckets.items())
         ]
         acc = sum(1 for p, t in zip(preds, true) if p == t) / len(true)
