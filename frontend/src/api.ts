@@ -5,6 +5,7 @@ import type {
   CalibrationReport,
   ContextRecord,
   EpisodeRecord,
+  ExplainResponse,
   LeaderboardError,
   LeaderboardRow,
   MonitoringPayload,
@@ -130,7 +131,7 @@ export function episodeReplay(compositeId: string) {
 }
 
 export function episodeExplain(compositeId: string, tick: number) {
-  return request<{ episode_id: string; tick: number; shap: unknown; decision: unknown }>(
+  return request<ExplainResponse>(
     `/episodes/${encodeURIComponent(compositeId)}/explain${qs({ tick })}`,
   );
 }

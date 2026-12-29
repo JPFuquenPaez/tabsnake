@@ -1,11 +1,24 @@
 // Replay modal (design §4.10 / §5): tick-by-tick replay of recorded APPLIED
 // MOVES re-run through the deterministic engine. "Bit-exact" refers to the
 // move sequence — not identical GPU inference (design §5).
+//
+// Each tick also surfaces its STORED decision (raw/masked probabilities,
+// raw vs applied move, mask/fallback flags) plus the teacher's move
+// recomputed at that exact state — scrubbing shows WHY the model did what
+// it did and where it disagreed with the expert. "Explain this tick"
+// fetches SHAP feature attributions for the tick's decision (needs the
+// context warm and the science extras installed; failures render inline).
 
 import { useEffect, useMemo, useState } from "react";
-import { episodeReplay, sessionEpisodes } from "./api";
+import { episodeExplain, episodeReplay, sessionEpisodes } from "./api";
 import { BoardCanvas } from "./BoardCanvas";
-import type { EpisodeRecord, ReplayResponse, SessionRecord } from "./types";
+import { ProbBars } from "./ProbBars";
+import type {
+  EpisodeRecord,
+  ExplainResponse,
+  ReplayResponse,
+  SessionRecord,
+} from "./types";
 
 export function ReplayBrowser({
   session,
@@ -23,6 +36,10 @@ export function ReplayBrowser({
   const [tickIdx, setTickIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [err, setErr] = useState("");
+  const [shap, setShap] = useState<ExplainResponse | null>(null);
+  const [shapClass, setShapClass] = useState("");
+  const [shapErr, setShapErr] = useState("");
+  const [shapBusy, setShapBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +67,12 @@ export function ReplayBrowser({
     return () => clearTimeout(id);
   }, [playing, tickIdx, replay]);
 
+  // a different tick or board invalidates the SHAP waterfall
+  useEffect(() => {
+    setShap(null);
+    setShapErr("");
+  }, [tickIdx, replay?.episode_id]);
+
   async function loadReplay(ep: EpisodeRecord) {
     setErr("");
     try {
@@ -62,10 +85,45 @@ export function ReplayBrowser({
     }
   }
 
+  async function loadExplain() {
+    if (!replay) return;
+    setShapErr("");
+    setShapBusy(true);
+    try {
+      const r = await episodeExplain(`${session.id}:${replay.board_index}`, tickIdx);
+      setShap(r);
+      // default the waterfall to the move the model actually wanted
+      setShapClass(r.decision.raw_move);
+    } catch (e) {
+      setShap(null);
+      setShapErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setShapBusy(false);
+    }
+  }
+
   const current = useMemo(
     () => (replay ? replay.ticks[Math.min(tickIdx, replay.ticks.length - 1)] : null),
     [replay, tickIdx],
   );
+
+  // top SHAP contributors for the selected class: values[row][feature][class]
+  const shapRows = useMemo(() => {
+    if (!shap) return null;
+    const cls = shap.shap.classes.indexOf(shapClass);
+    if (cls < 0 || !shap.shap.values[0]) return null;
+    const contribs = shap.shap.values[0].map((perFeature, fi) => ({
+      feature: shap.shap.feature_names[fi] ?? `f${fi}`,
+      value: perFeature[cls] ?? 0,
+    }));
+    const max = Math.max(...contribs.map((c) => Math.abs(c.value)), 1e-9);
+    return {
+      max,
+      rows: [...contribs].sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, 10),
+    };
+  }, [shap, shapClass]);
+
+  const dec = current?.decision ?? null;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -152,6 +210,90 @@ export function ReplayBrowser({
                   <span className="muted">
                     tick {tickIdx + 1}/{replay.ticks.length} · move {current?.move ?? "—"}
                   </span>
+                </div>
+
+                {/* per-tick decision — the stored record, not a re-run */}
+                {dec ? (
+                  <div className="replay-decision">
+                    <div className="decision-flags">
+                      <span className="muted">tick {dec.tick} decision</span>
+                      <span>
+                        {dec.raw_move}
+                        {dec.applied_move !== dec.raw_move && ` → ${dec.applied_move} (applied)`}
+                      </span>
+                      {dec.mask_intervened && <span className="chip mask-chip">mask intervened</span>}
+                      {dec.fallback_used && <span className="chip fb-chip">teacher fallback</span>}
+                      {dec.zero_mass && <span className="chip abstain-chip">zero mass</span>}
+                      {dec.tick_latency_ms > 0 && (
+                        <span className="muted">{dec.tick_latency_ms.toFixed(0)} ms</span>
+                      )}
+                    </div>
+                    <ProbBars decision={dec} />
+                    <div className="decision-flags">
+                      <span className="muted">teacher at this state</span>
+                      <span>{current?.teacher_move}</span>
+                      {current && dec.applied_move !== current.teacher_move ? (
+                        <span className="chip disagree-chip">model ≠ teacher</span>
+                      ) : (
+                        <span className="chip agree-chip">agrees with teacher</span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="muted">
+                    no decision recorded at tick {tickIdx} — the batch was discarded before
+                    being recorded
+                  </div>
+                )}
+
+                {/* SHAP attribution for the current tick (explain endpoint) */}
+                <div className="shap-panel">
+                  <div className="decision-flags">
+                    <button onClick={loadExplain} disabled={shapBusy || !dec}>
+                      {shapBusy ? "computing SHAP…" : "explain this tick (SHAP)"}
+                    </button>
+                    {shap && (
+                      <span className="muted">
+                        attributions for
+                        {shap.shap.classes.map((c) => (
+                          <button
+                            key={c}
+                            className={"shap-class" + (c === shapClass ? " sel" : "")}
+                            onClick={() => setShapClass(c)}
+                          >
+                            {c}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                  {shapErr && <div className="error">{shapErr}</div>}
+                  {shap && shapRows && (
+                    <div>
+                      {shapRows.rows.map((r) => (
+                        <div key={r.feature} className="shap-row">
+                          <span className="shap-feature" title={r.feature}>
+                            {r.feature}
+                          </span>
+                          <div className="shap-track">
+                            <div
+                              className={r.value >= 0 ? "shap-bar pos" : "shap-bar neg"}
+                              style={{ width: `${(Math.abs(r.value) / shapRows.max) * 100}%` }}
+                            />
+                          </div>
+                          <span className="shap-num">
+                            {r.value >= 0 ? "+" : ""}
+                            {r.value.toFixed(3)}
+                          </span>
+                        </div>
+                      ))}
+                      <div className="probbars-legend">
+                        green = pushes toward {shapClass} · red = against · top 10 of{" "}
+                        {shap.shap.feature_names.length} features · base + Σ contributions = the
+                        model's output score for that class
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}

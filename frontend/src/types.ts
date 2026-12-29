@@ -190,10 +190,43 @@ export interface MonitoringPayload {
   global: MetricsSummary;
 }
 
+/** One board's stored decision at one tick (TICK_DECISION table; replay/explain payloads). */
+export interface TickDecision {
+  tick: number;
+  board_id: number;
+  raw_probabilities: Record<Move, number>;
+  masked_probabilities: Record<Move, number>;
+  raw_move: Move;
+  applied_move: Move;
+  mask_intervened: boolean;
+  fallback_used: boolean;
+  zero_mass: boolean;
+  tick_latency_ms: number;
+}
+
+/** SHAP contributions for one tick (explain endpoint) — values are [row][feature][class]. */
+export interface ShapExplanation {
+  feature_names: string[];
+  classes: string[];
+  values: number[][][];
+  base_values: number[][] | null;
+}
+
+export interface ExplainResponse {
+  episode_id: string;
+  tick: number;
+  shap: ShapExplanation;
+  decision: TickDecision;
+}
+
 export interface ReplayTick {
   tick: number;
   move: Move | null;
   frame: Frame;
+  /** The deterministic teacher's move at this exact reconstructed state. */
+  teacher_move: Move;
+  /** The stored decision for this tick, when one was recorded. */
+  decision?: TickDecision;
 }
 
 export interface ReplayResponse {

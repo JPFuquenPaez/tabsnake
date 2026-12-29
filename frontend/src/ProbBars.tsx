@@ -2,7 +2,7 @@
 // IMPORTANT semantics: these estimate the TEACHER'S action label — never
 // survival or apple-eating probability (design §1.2). Labeled accordingly.
 
-import type { BoardDecision, Move } from "./types";
+import type { Move } from "./types";
 import { MOVES } from "./types";
 
 const MOVE_COLORS: Record<Move, string> = {
@@ -14,7 +14,15 @@ const MOVE_COLORS: Record<Move, string> = {
 
 const MOVE_ARROWS: Record<Move, string> = { up: "↑", down: "↓", left: "←", right: "→" };
 
-export function ProbBars({ decision }: { decision: BoardDecision }) {
+export function ProbBars({
+  decision,
+}: {
+  /** Structural subset — accepts live BoardDecision and stored TickDecision. */
+  decision: {
+    raw_probabilities: Record<Move, number>;
+    masked_probabilities: Record<Move, number>;
+  };
+}) {
   const total = MOVES.reduce((acc, m) => acc + (decision.raw_probabilities[m] ?? 0), 0) || 1;
   const maskedTotal =
     MOVES.reduce((acc, m) => acc + (decision.masked_probabilities[m] ?? 0), 0) || 1;
