@@ -1,0 +1,738 @@
+"""FastAPI application (design §6 API surface + §4.10 streaming).
+
+Endpoints:
+- POST /api/v1/contexts                # Build context (examples → artifact)
+- GET  /api/v1/contexts/{id}           # Size, balance, schema version
+- POST /api/v1/sessions                # Start session (context, policy, boards, seed, rules)
+- POST /api/v1/sessions/{id}/control  # pause / resume / step / speed / stop
+- GET  /api/v1/sessions/{id}           # Live status
+- WS   /api/v1/sessions/{id}/stream    # Coalesced frames + stats (WebSocket)
+- GET  /api/v1/sessions/{id}/episodes  # Episode results
+- GET  /api/v1/episodes/{id}/replay   # Tick-by-tick replay (applied moves)
+- GET  /api/v1/episodes/{id}/explain   # SHAP artifacts for a tick
+- GET  /api/v1/leaderboard             # Showdown comparison (fixed seed suites)
+- POST /api/v1/contexts/{id}/calibration  # Reliability report
+- GET  /api/v1/monitoring              # Runtime + SLO + counters
+- GET  /metrics                        # Prometheus text
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import get_settings
+from .metrics import MetricsRegistry
+from .orchestrator import GameOrchestrator
+from .snake.context import (
+    ContextBuilder,
+    ContextBuildResult,
+    generate_examples,
+)
+from .snake.encoder import N_FEATURES, SCHEMA_VERSION
+from .snake.explain import get_shap_values, shap_available
+from .snake.inference import PINNED_CLASSIFIER_CKPT, PINNED_TABICL_VERSION, runtime_info
+from .snake.policies import ALL_POLICIES
+from .snake.rules import RulesConfig
+from .snake.tabicl_runner import SnakeInferenceWorker, run_model_call
+from .storage.factory import build_storage
+from .storage.jsonstore import ArtifactStore
+from .storage.models import ContextRecord, SessionRecord, new_id, now_iso
+
+settings = get_settings()
+
+app = FastAPI(
+    title="TabICL-Powered Snake — System One Game Decider",
+    version="0.1.0",
+    description="TabICL plays Snake by imitating a heuristic teacher over tabular board encodings.",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# App state
+storage = build_storage()
+artifacts: ArtifactStore = storage.artifacts
+worker = SnakeInferenceWorker(inference_timeout_s=settings.inference_timeout_s)
+sessions: dict[str, GameOrchestrator] = {}
+global_metrics = MetricsRegistry()  # app-level (per-session metrics live in orchestrators)
+_context_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # context_id → (X, y)
+
+
+# ---------------------------------------------------------------------------
+# Contexts
+# ---------------------------------------------------------------------------
+
+async def _build_context_artifact(
+    *,
+    rules: RulesConfig,
+    n_episodes: int,
+    total_budget: int,
+    max_class_share: float,
+    seed: int,
+) -> ContextRecord:
+    """Generate teacher examples → build context → persist artifact + record.
+
+    Runs in a thread executor (episode simulation is CPU-bound); the JSON
+    store write happens after. Returns the ContextRecord (not yet saved).
+    """
+    loop = asyncio.get_running_loop()
+
+    def _generate_and_build() -> tuple[ContextBuildResult, dict]:
+        examples = generate_examples(rules, n_episodes=n_episodes, seed=seed)
+        builder = ContextBuilder(total_budget=total_budget, max_class_share=max_class_share)
+        return builder.build(examples), {}
+
+    res, _ = await loop.run_in_executor(None, _generate_and_build)
+
+    ctx_id = new_id()
+    uri = artifacts.save_npz(
+        f"contexts/{ctx_id}/context",
+        X_context=res.X_context, y_context=res.y_context,
+        holdout=res.holdout if res.holdout is not None else np.zeros((0, N_FEATURES)),
+        holdout_y=res.holdout_y if res.holdout_y is not None else np.zeros(0, dtype=np.int64),
+        calibration=res.calibration if res.calibration is not None else np.zeros((0, N_FEATURES)),
+        calibration_y=res.calibration_y if res.calibration_y is not None else np.zeros(0, dtype=np.int64),
+    )
+    runtime = runtime_info()
+    return ContextRecord(
+        id=ctx_id,
+        schema_version=res.schema_version,
+        strategy=res.strategy,
+        n_examples=res.n_examples,
+        n_features=N_FEATURES,
+        class_balance=res.class_balance,
+        storage_uri=uri,
+        built_at=now_iso(),
+        warnings=res.warnings,
+        aliases=res.aliases,
+        partitions=res.partitions,
+        holdout_size=len(res.holdout_y) if res.holdout_y is not None else 0,
+        calibration_size=len(res.calibration_y) if res.calibration_y is not None else 0,
+        tabicl_version=PINNED_TABICL_VERSION,
+        checkpoint=PINNED_CLASSIFIER_CKPT,
+        device=runtime["device"],
+    )
+
+
+@app.post("/api/v1/contexts")
+async def build_context(
+    n_episodes: int = Query(200, ge=20, le=2000),
+    total_budget: int = Query(4000, ge=100, le=100_000),
+    max_class_share: float = Query(0.4, ge=0.25, le=1.0),
+    seed: int = Query(0, ge=0),
+    width: int = Query(20, ge=5, le=50),
+    height: int = Query(20, ge=5, le=50),
+    step_limit: int = Query(500, ge=50, le=5000),
+) -> dict:
+    """Build a context: generate teacher episodes → assemble labeled rows → store artifact."""
+    rules = RulesConfig(width=width, height=height, step_limit=step_limit)
+    ctx = await _build_context_artifact(
+        rules=rules, n_episodes=n_episodes, total_budget=total_budget,
+        max_class_share=max_class_share, seed=seed,
+    )
+    await storage.repo.save_context(ctx)
+    return {"context": ctx.to_dict()}
+
+
+@app.get("/api/v1/contexts")
+async def list_contexts() -> dict:
+    return {"contexts": [c.to_dict() for c in await storage.repo.list_contexts()]}
+
+
+@app.get("/api/v1/contexts/{ctx_id}")
+async def get_context(ctx_id: str) -> dict:
+    ctx = await storage.repo.get_context(ctx_id)
+    if ctx is None:
+        raise HTTPException(404, "context not found")
+    return {"context": ctx.to_dict()}
+
+
+@app.get("/api/v1/contexts/{ctx_id}/sample")
+async def context_sample(ctx_id: str, n: int = Query(5, ge=1, le=20)) -> dict:
+    """A few REAL rows from the context + the schema — what TabICL reads.
+
+    Demo aid (design §4.10 'What am I looking at?'): the columns the model
+    sees, real example values, and the teacher's label per row.
+    """
+    ctx = await storage.repo.get_context(ctx_id)
+    if ctx is None:
+        raise HTTPException(404, "context not found")
+    if ctx.schema_version != SCHEMA_VERSION:
+        raise HTTPException(409, "context schema version mismatch")
+    data = artifacts.load_npz(ctx.storage_uri)
+    X, y = data["X_context"], data["y_context"]
+    from .snake.encoder import FEATURES_V1
+    from .snake.rules import MOVES
+
+    feats = list(FEATURES_V1)
+    idx = np.linspace(0, len(X) - 1, min(n, len(X))).astype(int).tolist()
+    rows = [
+        {
+            "features": {f: float(X[i, j]) for j, f in enumerate(feats)},
+            "label": MOVES[int(y[i])],
+        }
+        for i in idx
+    ]
+    return {
+        "context_id": ctx_id,
+        "schema_version": ctx.schema_version,
+        "n_examples": int(len(X)),
+        "feature_names": feats,
+        "rows": rows,
+    }
+
+
+async def _load_context_arrays(ctx_id: str) -> tuple[np.ndarray, np.ndarray]:
+    """Load (X, y) for a context — cached in-process after first load."""
+    if ctx_id in _context_cache:
+        return _context_cache[ctx_id]
+    ctx = await storage.repo.get_context(ctx_id)
+    if ctx is None:
+        raise HTTPException(404, "context not found")
+    # Schema version integrity: a context built for schema v1 is rejected
+    # against schema v2, never imputed (design §4.2).
+    if ctx.schema_version != SCHEMA_VERSION:
+        raise HTTPException(
+            409, f"context schema {ctx.schema_version} != engine schema {SCHEMA_VERSION} — rebuild the context"
+        )
+    data = artifacts.load_npz(ctx.storage_uri)
+    _context_cache[ctx_id] = (data["X_context"], data["y_context"])
+    return data["X_context"], data["y_context"]
+
+
+# ---------------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------------
+
+@app.post("/api/v1/sessions")
+async def start_session(
+    context_id: str = Query(...),
+    policy: str = Query("assisted"),
+    n_boards: int = Query(36, ge=1, le=36),
+    ticks_per_second: float = Query(8.0, ge=0.5, le=20.0),
+    abstention_threshold: float = Query(0.35, ge=0.05, le=0.95),
+    seed: int | None = Query(None),
+    label: str = Query(""),
+    width: int = Query(20, ge=5, le=50),
+    height: int = Query(20, ge=5, le=50),
+    step_limit: int = Query(500, ge=50, le=5000),
+    wrap: bool = Query(False),
+    n_estimators: int = Query(8, ge=1, le=32),
+    temperature: float = Query(0.9, ge=0.1, le=3.0),
+) -> dict:
+    """Start a session: prepare the warm context (KV cache), launch the tick loop."""
+    if policy not in ALL_POLICIES + ("random", "teacher"):
+        raise HTTPException(400, f"policy must be one of {ALL_POLICIES + ('random', 'teacher')}")
+    if policy in ("random", "teacher"):
+        raise HTTPException(
+            400, "baseline policies run via the leaderboard endpoint, not live sessions"
+        )
+    ctx = await storage.repo.get_context(context_id)
+    if ctx is None:
+        raise HTTPException(404, "context not found")
+    if ctx.schema_version != SCHEMA_VERSION:
+        raise HTTPException(409, "context schema version mismatch — rebuild the context")
+
+    X, y = await _load_context_arrays(context_id)
+    rules = RulesConfig(width=width, height=height, step_limit=step_limit, wrap=wrap)
+
+    sess = SessionRecord(
+        id=new_id(),
+        context_id=context_id,
+        policy=policy,
+        n_boards=n_boards,
+        ticks_per_second=ticks_per_second,
+        rules_config=rules.to_dict(),
+        seeds={"session": int(seed) if seed is not None else int(time.time()) % (2**31 - 1)},
+        checkpoint_version=PINNED_CLASSIFIER_CKPT,
+        schema_version=SCHEMA_VERSION,
+        abstention_threshold=abstention_threshold,
+        n_estimators=n_estimators,
+        temperature=temperature,
+        label=label or f"{policy} × {n_boards} boards",
+    )
+
+    # Warm the context: fit + KV cache OFF the tick path (design §4.5).
+    try:
+        await worker.prepare_context(
+            X, y, context_id,
+            n_estimators=n_estimators, temperature=temperature, seed=sess.n_estimators,
+        )
+    except Exception as exc:
+        raise HTTPException(503, f"context preparation failed: {exc}") from exc
+
+    orch = GameOrchestrator(
+        session=sess, rules=rules, storage=storage, worker=worker,
+        on_event=_broadcast_event,
+    )
+    sessions[sess.id] = orch
+    await orch.start()
+    return {"session": sess.to_dict()}
+
+
+@app.get("/api/v1/sessions")
+async def list_sessions() -> dict:
+    out = []
+    for sid, orch in sessions.items():
+        out.append(await _session_status_payload(sid, orch))
+    return {"sessions": out}
+
+
+@app.get("/api/v1/sessions/{sess_id}")
+async def get_session_status(sess_id: str) -> dict:
+    orch = sessions.get(sess_id)
+    if orch is None:
+        # finished sessions may exist in storage
+        stored = await storage.repo.get_session(sess_id)
+        if stored is None:
+            raise HTTPException(404, "session not found")
+        return {"session": stored.to_dict(), "live": False}
+    return await _session_status_payload(sess_id, orch)
+
+
+async def _session_status_payload(sess_id: str, orch: GameOrchestrator) -> dict:
+    sess = await storage.repo.get_session(sess_id)
+    payload = (sess.to_dict() if sess else {}) | {
+        "live": True,
+        "state": {
+            "status": orch.state.status,
+            "tick": orch.state.tick,
+            "boards_alive": orch.state.boards_alive,
+            "n_boards": orch.state.n_boards,
+            "policy": orch.state.policy,
+            "tps": orch.state.ticks_per_second,
+            "actual_tps": round(orch.state.actual_tps, 2),
+            "last_tick_latency_ms": orch.state.last_tick_latency_ms,
+            "error": orch.state.error,
+        },
+        "metrics": orch.metrics.summary(),
+    }
+    return {"session": payload}
+
+
+@app.post("/api/v1/sessions/{sess_id}/control")
+async def control_session(sess_id: str, action: str = Query(...),
+                          tps: float | None = Query(None)) -> dict:
+    orch = sessions.get(sess_id)
+    if orch is None:
+        raise HTTPException(404, "session not found (live sessions only)")
+    if action == "pause":
+        await orch.pause()
+    elif action == "resume":
+        await orch.resume()
+    elif action == "step":
+        await orch.step_once()
+    elif action == "speed":
+        if tps is None:
+            raise HTTPException(400, "speed requires tps")
+        await orch.set_speed(tps)
+    elif action == "stop":
+        await orch.stop()
+        sessions.pop(sess_id, None)
+    else:
+        raise HTTPException(400, "action must be pause|resume|step|speed|stop")
+    return {"ok": True, "status": orch.state.status, "tps": orch.state.ticks_per_second}
+
+
+@app.get("/api/v1/sessions/{sess_id}/episodes")
+async def session_episodes(sess_id: str) -> dict:
+    eps = await storage.repo.episodes_for_session(sess_id)
+    return {"episodes": [e.to_dict() for e in eps]}
+
+
+@app.get("/api/v1/episodes/{composite_id}/replay")
+async def episode_replay(composite_id: str) -> dict:
+    """Tick-by-tick replay: applied moves re-run through the deterministic engine."""
+    # composite_id = "<session_id>:<board_index>"
+    try:
+        sess_id, board_idx = composite_id.rsplit(":", 1)
+        board_idx = int(board_idx)
+    except ValueError:
+        raise HTTPException(400, "episode id must be '<session_id>:<board_index>'")
+    sess = await storage.repo.get_session(sess_id)
+    if sess is None:
+        raise HTTPException(404, "session not found")
+    rules = RulesConfig.from_dict(sess.rules_config)
+    # Replay the single board: extract that board's moves from applied_actions
+    board_moves: list[str | None] = []
+    for tick_map in sess.applied_actions:
+        m = tick_map.get(str(board_idx))
+        board_moves.append(m)
+    # run the replay engine
+    from .snake.engine import GameEngine
+
+    eng = GameEngine(rules, int(sess.seeds.get("session", 0)), sess.n_boards)
+    ticks = []
+    for i, mv in enumerate(board_moves):
+        if not eng.any_active():
+            break
+        b = eng.boards[board_idx]
+        if not b.alive:
+            break
+        frame = b.frame()
+        eng.step({board_idx: mv})
+        ticks.append({
+            "tick": i,
+            "move": mv,
+            "frame": frame,
+        })
+    final = eng.boards[board_idx].frame()
+    return {
+        "episode_id": composite_id,
+        "board_index": board_idx,
+        "ticks": ticks,
+        "final": final,
+        "n_ticks": len(ticks),
+    }
+
+
+@app.get("/api/v1/episodes/{composite_id}/explain")
+async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
+    """SHAP contributions for one tick's decision (design §4.9)."""
+    try:
+        sess_id, board_idx = composite_id.rsplit(":", 1)
+        board_idx = int(board_idx)
+    except ValueError:
+        raise HTTPException(400, "episode id must be '<session_id>:<board_index>'")
+    sess = await storage.repo.get_session(sess_id)
+    if sess is None:
+        raise HTTPException(404, "session not found")
+    decisions = await storage.repo.decisions_for_session(sess_id, board_id=board_idx)
+    if not decisions or tick >= len(decisions):
+        raise HTTPException(404, "no decisions recorded at that tick")
+    d = decisions[tick]
+    warm = worker.registry.get(sess.context_id)
+    if warm is None:
+        raise HTTPException(409, "context not warm — start a session first")
+    if not shap_available():
+        raise HTTPException(503, "shap not installed — uv sync --group science")
+    # reconstruct the state row for that tick from the replay (deterministic)
+    rules = RulesConfig.from_dict(sess.rules_config)
+    from .snake.engine import GameEngine
+
+    eng = GameEngine(rules, int(sess.seeds.get("session", 0)), sess.n_boards)
+    for i, tick_map in enumerate(sess.applied_actions[:tick + 1]):
+        if not eng.any_active():
+            break
+        if i == tick:
+            break
+        eng.step(tick_map)
+    b = eng.boards[board_idx]
+    if not b.alive:
+        raise HTTPException(410, "board dead at that tick")
+    from .snake.encoder import encode_state, feats_row
+
+    row = feats_row(encode_state(rules, b))
+    try:
+        sv = await run_model_call(
+            get_shap_values, warm.estimator, np.asarray([row])
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"shap failed: {exc}") from exc
+    return {"episode_id": composite_id, "tick": tick, "shap": sv, "decision": d.to_dict()}
+
+
+# ---------------------------------------------------------------------------
+# Leaderboard (Showdown) + calibration
+# ---------------------------------------------------------------------------
+
+@app.get("/api/v1/leaderboard")
+async def leaderboard(seed_suite: int = Query(7, ge=0),
+                     n_boards: int = Query(36, ge=1, le=36),
+                     max_ticks: int = Query(200, ge=10, le=2000)) -> dict:
+    """Showdown comparison across policies on a FIXED seed suite (design §1.4/§4.8).
+
+    Baselines (random, teacher) run here; TabICL policies run via live sessions,
+    but we can also run quick TabICL evaluations over the suite using the warm
+    context when available. Same seeds across policies — the comparison is fair.
+    """
+    loop = asyncio.get_running_loop()
+    rules = RulesConfig()
+
+    def _run_baselines() -> list[dict]:
+        import random as _r
+
+        out = []
+        for name, chooser in (
+            ("random", lambda b, rng: rng.choice(
+                [m for m in ("up", "down", "left", "right") if m != {
+                    "up": "down", "down": "up", "left": "right", "right": "left"
+                }[b.direction]]
+            )),
+            ("teacher", lambda b, rng: None),  # replaced below
+        ):
+            if name == "teacher":
+                from .snake.teacher import teacher_move
+
+                chooser = lambda b, rng: teacher_move(rules, b)
+            rng = _r.Random(seed_suite)
+            totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+            for board_i in range(n_boards):
+                seed = (seed_suite * 1_000_003 + board_i * 7_919 + 42) % (2**31 - 1)
+                from .snake.engine import Board
+
+                b = Board(rules, board_i, seed)
+                while b.alive and b.tick < max_ticks:
+                    mv = chooser(b, rng)
+                    b.step(mv)
+                totals["apples"] += b.apples_eaten
+                totals["survival"] += b.tick
+                totals[b.outcome if b.outcome in ("dead", "step_limit", "won") else "dead"] += 1
+            out.append({
+                "policy": name,
+                "mean_apples": totals["apples"] / n_boards,
+                "mean_survival": totals["survival"] / n_boards,
+                "outcomes": totals,
+                "n_boards": n_boards,
+                "seed_suite": seed_suite,
+            })
+        return out
+
+    rows = await loop.run_in_executor(None, _run_baselines)
+
+    # TabICL policies: evaluate on the SAME seed suite if a warm context exists.
+    for policy_name in ALL_POLICIES:
+        warm_ids = list(worker.registry.keys())
+        if not warm_ids:
+            break
+        ctx_id = warm_ids[0]
+        warm = worker.registry[ctx_id]
+        X, y = _context_cache.get(ctx_id, (None, None))
+
+        def _run_tabicl(policy: str = policy_name, warm: Any = warm) -> dict:
+            from backend.snake.encoder import encode_state
+
+            from .snake.engine import Board
+            from .snake.policies import apply_policy
+
+            totals = {"apples": 0, "survival": 0, "dead": 0, "step_limit": 0, "won": 0}
+            interventions = 0
+            fallbacks = 0
+            # Boards advance in LOCKSTEP with ONE batched predict per tick —
+            # per-board single-row predicts overwhelmed the Metal shader
+            # compiler (MPSLibrary assertion crash) and were ~n_boards× slower.
+            boards = [
+                Board(rules, i, (seed_suite * 1_000_003 + i * 7_919 + 42) % (2**31 - 1))
+                for i in range(n_boards)
+            ]
+            classes = [str(c) for c in warm.estimator.classes_]
+            while any(b.alive and b.tick < max_ticks for b in boards):
+                live = [b for b in boards if b.alive and b.tick < max_ticks]
+                X = np.asarray(
+                    [[encode_state(rules, b)[f] for f in _feat_names()] for b in live]
+                )
+                probas = np.asarray(warm.estimator.predict_proba(X))
+                for b, row in zip(live, probas):
+                    pmap = {m: float(row[j]) for j, m in enumerate(classes)}
+                    for m in ("up", "down", "left", "right"):
+                        pmap.setdefault(m, 0.0)
+                    d = apply_policy(rules, b, pmap, policy)
+                    interventions += d.mask_intervened
+                    fallbacks += d.fallback_used
+                    b.step(d.applied_move)
+            for b in boards:
+                totals["apples"] += b.apples_eaten
+                totals["survival"] += b.tick
+                totals[b.outcome if b.outcome in ("dead", "step_limit", "won") else "dead"] += 1
+            return {
+                "policy": policy_name,
+                "mean_apples": totals["apples"] / n_boards,
+                "mean_survival": totals["survival"] / n_boards,
+                "outcomes": totals,
+                "n_boards": n_boards,
+                "seed_suite": seed_suite,
+                "mask_interventions": interventions,
+                "fallbacks": fallbacks,
+                "note": "mask interventions and fallbacks counted separately from raw skill",
+            }
+
+        try:
+            rows.append(await run_model_call(_run_tabicl))
+        except Exception:  # noqa: BLE001 — TabICL rows are best-effort here
+            continue
+
+    await storage.repo.save_leaderboard(rows)
+    return {"leaderboard": rows, "seed_suite": seed_suite, "n_boards": n_boards}
+
+
+def _feat_names() -> list[str]:
+    from .snake.encoder import FEATURES_V1
+
+    return list(FEATURES_V1)
+
+
+@app.post("/api/v1/contexts/{ctx_id}/calibration")
+async def calibration(ctx_id: str) -> dict:
+    """Reliability report on held-out states (design §4.8 probability semantics).
+
+    The probabilities estimate the TEACHER'S action label — the calibration
+    target is teacher-label agreement, never survival (design §1.2, §7).
+    """
+    warm = worker.registry.get(ctx_id)
+    if warm is None:
+        raise HTTPException(409, "context not warm — start a session first")
+    loop = asyncio.get_running_loop()
+
+    # calibration rows are stored in the artifact
+    ctx = await storage.repo.get_context(ctx_id)
+    if ctx is None:
+        raise HTTPException(404, "context not found")
+    data = artifacts.load_npz(ctx.storage_uri)
+    Xcal = data.get("calibration")
+    ycal = data.get("calibration_y")
+    if Xcal is None or len(Xcal) == 0:
+        raise HTTPException(404, "no calibration partition stored for this context")
+
+    def _compute() -> dict:
+        proba = np.asarray(warm.estimator.predict_proba(Xcal))
+        order = [str(c) for c in warm.estimator.classes_]
+        preds = [order[i] for i in proba.argmax(axis=1)]
+        true = [MOVES[i] for i in ycal]
+        # reliability buckets by predicted confidence
+        buckets: dict[str, list[float]] = {}
+        for p, t, pr_row in zip(preds, true, proba):
+            conf = float(pr_row.max())
+            bucket = f"{int(conf * 10) / 10:.1f}"
+            buckets.setdefault(bucket, [])
+            buckets[bucket].append(1.0 if p == t else 0.0)
+        curve = [
+            {"bucket": b, "mean_confidence": float(b), "accuracy": sum(v) / len(v), "n": len(v)}
+            for b, v in sorted(buckets.items())
+        ]
+        acc = sum(1 for p, t in zip(preds, true) if p == t) / len(true)
+        return {"accuracy_vs_teacher": acc, "reliability_curve": curve, "n": len(true)}
+
+    report = await run_model_call(_compute)
+    return {"context_id": ctx_id, "target": "teacher-label", **report}
+
+
+# ---------------------------------------------------------------------------
+# Monitoring + health + metrics
+# ---------------------------------------------------------------------------
+
+@app.get("/api/v1/monitoring")
+async def monitoring() -> dict:
+    sess_summaries = {sid: orch.metrics.summary() for sid, orch in sessions.items()}
+    return {
+        "runtime": runtime_info(),
+        "worker": worker.status(),
+        "sessions": sess_summaries,
+        "global": global_metrics.summary(),
+    }
+
+
+@app.get("/metrics")
+async def prometheus_metrics() -> Any:
+    from fastapi.responses import PlainTextResponse
+
+    parts = [global_metrics.prometheus()]
+    for orch in sessions.values():
+        parts.append(orch.metrics.prometheus())
+    return PlainTextResponse("\n".join(parts), media_type="text/plain; version=0.0.4")
+
+
+@app.get("/api/v1/health")
+async def health() -> dict:
+    return {
+        "ok": True,
+        "schema_version": SCHEMA_VERSION,
+        "n_features": N_FEATURES,
+        "contexts": len(await storage.repo.list_contexts()),
+        "sessions": len(sessions),
+    }
+
+
+# ---------------------------------------------------------------------------
+# WebSocket streaming (design §4.10) — coalesced frames
+# ---------------------------------------------------------------------------
+
+_ws_clients: dict[str, list[WebSocket]] = {}
+
+
+def _broadcast_event(session_id: str, event: dict) -> None:
+    """Fan out orchestrator events to subscribed WebSockets.
+
+    Called from the orchestrator thread — schedules sends on the loop. Frames
+    may be COALESCED under client lag; simulation actions are never dropped
+    (they live in the engine + applied_actions).
+    """
+    clients = _ws_clients.get(session_id, [])
+    if not clients:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_fanout(session_id, event))
+    except RuntimeError:
+        pass
+
+
+async def _fanout(session_id: str, event: dict) -> None:
+    dead: list[WebSocket] = []
+    clients = _ws_clients.get(session_id, [])
+    # coalescing: keep only the newest frame per client when queue backs up
+    for ws in clients:
+        try:
+            await asyncio.wait_for(ws.send_json(event), timeout=5.0)
+        except Exception:  # noqa: BLE001 — slow/dead clients are dropped
+            dead.append(ws)
+    for ws in dead:
+        try:
+            _ws_clients.get(session_id, []).remove(ws)
+        except (ValueError, KeyError):
+            pass
+
+
+@app.websocket("/api/v1/sessions/{sess_id}/stream")
+async def session_stream(ws: WebSocket, sess_id: str) -> None:
+    await ws.accept()
+    orch = sessions.get(sess_id)
+    if orch is None:
+        await ws.send_json({"type": "error", "error": "session not found"})
+        await ws.close()
+        return
+    _ws_clients.setdefault(sess_id, []).append(ws)
+    try:
+        # initial state snapshot
+        await ws.send_json({
+            "type": "snapshot",
+            "state": {
+                "status": orch.state.status, "tick": orch.state.tick,
+                "boards_alive": orch.state.boards_alive, "n_boards": orch.state.n_boards,
+                "policy": orch.state.policy, "tps": orch.state.ticks_per_second,
+                "actual_tps": orch.state.actual_tps,
+            },
+            "frames": orch.state.last_frames or orch.engine.frames(),
+            "decisions": orch.state.last_decisions,
+            "metrics": orch.metrics.summary(),
+        })
+        while True:
+            # receive pings/controls; also keeps the socket alive
+            try:
+                msg = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
+                if msg == "ping":
+                    await ws.send_json({"type": "pong"})
+            except TimeoutError:
+                # send a coalesced latest-frame keepalive
+                await ws.send_json({
+                    "type": "keepalive",
+                    "tick": orch.state.tick,
+                    "status": orch.state.status,
+                    "frames": orch.state.last_frames,
+                    "decisions": orch.state.last_decisions,
+                })
+    except WebSocketDisconnect:
+        pass
+    finally:
+        try:
+            _ws_clients.get(sess_id, []).remove(ws)
+        except (ValueError, KeyError):
+            pass

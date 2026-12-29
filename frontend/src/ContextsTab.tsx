@@ -1,0 +1,177 @@
+// Contexts tab: list / build contexts, run the calibration report (reliability
+// vs teacher-label target, design §4.8), and show class balance.
+
+import { useCallback, useEffect, useState } from "react";
+import { buildContext, calibration, listContexts } from "./api";
+import type { CalibrationReport, ContextRecord } from "./types";
+
+export function ContextsTab({ onChanged }: { onChanged: () => void }) {
+  const [contexts, setContexts] = useState<ContextRecord[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [building, setBuilding] = useState(false);
+  const [err, setErr] = useState("");
+  const [cal, setCal] = useState<{ id: string; report: CalibrationReport } | null>(null);
+
+  // build form
+  const [nEpisodes, setNEpisodes] = useState(200);
+  const [budget, setBudget] = useState(4000);
+  const [seed, setSeed] = useState(0);
+
+  const refresh = useCallback(async () => {
+    try {
+      const r = await listContexts();
+      setContexts(r.contexts);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function runCalibration(id: string) {
+    setBusy(true);
+    setErr("");
+    setCal(null);
+    try {
+      const report = await calibration(id);
+      setCal({ id, report });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function build() {
+    setBuilding(true);
+    setErr("");
+    try {
+      await buildContext({ n_episodes: nEpisodes, total_budget: budget, seed });
+      await refresh();
+      onChanged();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBuilding(false);
+    }
+  }
+
+  return (
+    <div className="tab-panel">
+      <div className="card">
+        <h3>Contexts</h3>
+        <p className="muted">
+          A context is the labeled example set TabICL imitates (teacher moves over simulated
+          episodes). 4-class budget allocation keeps the label balance honest; duplicates are
+          deduplicated. Building runs headless episode simulation — takes a minute or two.
+        </p>
+        <div className="launch-grid">
+          <label>
+            Episodes
+            <input type="number" min={20} max={2000} value={nEpisodes}
+              onChange={(e) => setNEpisodes(Math.max(20, Math.min(2000, Number(e.target.value) || 200)))} />
+          </label>
+          <label>
+            Total budget
+            <input type="number" min={100} max={100000} value={budget}
+              onChange={(e) => setBudget(Math.max(100, Number(e.target.value) || 4000))} />
+          </label>
+          <label>
+            Seed
+            <input type="number" min={0} value={seed}
+              onChange={(e) => setSeed(Math.max(0, Number(e.target.value) || 0))} />
+          </label>
+        </div>
+        <button className="primary" disabled={building} onClick={build}>
+          {building ? "Simulating episodes…" : "Build context"}
+        </button>
+        {err && <div className="error">{err}</div>}
+      </div>
+
+      <div className="card">
+        <h4>Available contexts</h4>
+        <table className="lb-table">
+          <thead>
+            <tr>
+              <th>id</th>
+              <th>strategy</th>
+              <th>rows</th>
+              <th>balance</th>
+              <th>holdout</th>
+              <th>calib</th>
+              <th>schema</th>
+              <th>device</th>
+              <th>built</th>
+            </tr>
+          </thead>
+          <tbody>
+            {contexts.map((c) => (
+              <tr key={c.id}>
+                <td>{c.id.slice(0, 8)}</td>
+                <td>{c.strategy}</td>
+                <td className="num">{c.n_examples}</td>
+                <td className="muted small">
+                  {Object.entries(c.class_balance).map(([k, v]) => `${k}:${v}`).join(" ")}
+                </td>
+                <td className="num">{c.holdout_size}</td>
+                <td className="num">{c.calibration_size}</td>
+                <td>{c.schema_version}</td>
+                <td>{c.device || "—"}</td>
+                <td className="muted small">{c.built_at}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!contexts.length && <div className="muted">no contexts yet</div>}
+      </div>
+
+      <div className="card">
+        <h4>Calibration — reliability vs teacher-label target</h4>
+        <p className="muted">
+          Does an 80% “up” mean the teacher chose “up” 80% of the time on similar states?
+          That is the only target these probabilities estimate (design §1.2) — NOT survival.
+          Requires a warm context (start a session first).
+        </p>
+        {contexts.length > 0 && (
+          <div className="cal-actions">
+            {contexts.map((c) => (
+              <button key={c.id} disabled={busy} onClick={() => runCalibration(c.id)}>
+                calibrate {c.id.slice(0, 8)}
+              </button>
+            ))}
+          </div>
+        )}
+        {cal && (
+          <div className="cal-report">
+            <div className="cal-summary">
+              Move-level accuracy vs teacher:{" "}
+              <b>{(cal.report.accuracy_vs_teacher * 100).toFixed(2)}%</b> over {cal.report.n} states
+            </div>
+            <div className="cal-curve">
+              {cal.report.reliability_curve.map((b) => (
+                <div key={b.bucket} className="cal-bar" title={`bucket ${b.bucket}: ${b.n} states`}>
+                  <div className="cal-bar-row">
+                    <span className="muted">{b.bucket}</span>
+                    <div className="cal-track">
+                      <div className="cal-fill" style={{ width: `${b.accuracy * 100}%` }} />
+                      <div
+                        className="cal-ideal"
+                        style={{ left: `${b.mean_confidence * 100}%` }}
+                      />
+                    </div>
+                    <span className="num">{(b.accuracy * 100).toFixed(0)}%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="muted small">
+              bar = empirical accuracy per confidence bucket · tick = ideal (confidence = accuracy)
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
