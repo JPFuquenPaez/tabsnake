@@ -22,6 +22,7 @@ from backend import app as app_module
 from backend.snake.engine import Board
 from backend.snake.rules import RulesConfig, derive_board_seed
 from backend.snake.teacher import teacher_move
+from backend.storage.models import TickDecisionRecord
 
 SEED = 4242
 SESS_ID = "sess-replay"
@@ -50,6 +51,11 @@ def _recorded_session() -> SimpleNamespace:
         seeds={"session": SEED},
         n_boards=2,
         applied_actions=applied,
+        # explain tests that FIND a decision proceed to the warm-registry
+        # lookup (409 context not warm) — these three fields drive it.
+        context_id="ctx-replay",
+        n_estimators=8,
+        temperature=0.9,
     )
 
 
@@ -57,19 +63,43 @@ _SESS = _recorded_session()
 
 
 class FakeRepo:
+    def __init__(self):
+        self.decisions: list[TickDecisionRecord] = []
+
     async def get_session(self, sid):
         return _SESS if sid == SESS_ID else None
 
     async def decisions_for_session(self, sid, board_id=None):
-        return []
+        if board_id is None:
+            return list(self.decisions)
+        return [d for d in self.decisions if d.board_id == board_id]
+
+
+def _decision(board: int, tick: int, raw: str = "up", applied: str | None = None) -> TickDecisionRecord:
+    """A stored decision: the raw model move plus the applied (post-mask)
+    move when the safety mask intervened."""
+    return TickDecisionRecord(
+        session_id=SESS_ID,
+        episode_id=f"{SESS_ID}:{board}",
+        tick=tick,
+        board_id=board,
+        raw_probabilities={"up": 0.7, "down": 0.1, "left": 0.1, "right": 0.1},
+        masked_probabilities={"up": 0.0, "down": 0.1, "left": 0.1, "right": 0.8}
+        if applied == "right"
+        else {"up": 0.7, "down": 0.1, "left": 0.1, "right": 0.1},
+        raw_move=raw,
+        applied_move=applied or raw,
+        mask_intervened=applied is not None and applied != raw,
+    )
 
 
 @pytest.fixture
 async def api(monkeypatch):
-    monkeypatch.setattr(app_module, "storage", SimpleNamespace(repo=FakeRepo()))
+    repo = FakeRepo()
+    monkeypatch.setattr(app_module, "storage", SimpleNamespace(repo=repo))
     transport = httpx.ASGITransport(app=app_module.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield SimpleNamespace(client=client)
+        yield SimpleNamespace(client=client, repo=repo)
 
 
 class TestEpisodeReplay:
@@ -133,6 +163,36 @@ class TestEpisodeReplay:
         resp = await api.client.get("/api/v1/episodes/sess-nope:0/replay")
         assert resp.status_code == 404
 
+    async def test_replay_joins_decisions_and_teacher_move(self, api):
+        """Regression: the replay response carried only frames + moves — the
+        recorded probabilities and mask/fallback flags sat in storage, never
+        surfaced. Scrubbing must show WHY the model did what it did, plus
+        what the deterministic teacher would have done at that state."""
+        board = 1
+        # ticks 0 and 2 recorded — tick 1 is a GAP (a stale batch discarded
+        # mid-session leaves no record); tick 2 is a mask intervention.
+        api.repo.decisions = [
+            _decision(board, 0),
+            _decision(board, 2, raw="up", applied="right"),
+        ]
+        resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:{board}/replay")
+        assert resp.status_code == 200, resp.text
+        ticks = resp.json()["ticks"]
+
+        assert ticks[0]["decision"]["raw_probabilities"]["up"] == 0.7
+        assert ticks[0]["decision"]["tick"] == 0
+        # the gap carries NO decision — keyed by tick, never a neighbor's
+        assert "decision" not in ticks[1]
+        assert ticks[2]["decision"]["mask_intervened"] is True
+        assert ticks[2]["decision"]["raw_move"] == "up"
+        assert ticks[2]["decision"]["applied_move"] == "right"
+        # a tick past the last stored decision carries no decision key
+        assert "decision" not in ticks[5]
+        # every tick carries the teacher's move at that exact state
+        assert all(t["teacher_move"] in ("up", "down", "left", "right") for t in ticks)
+        direct = Board(RULES, board, derive_board_seed(SEED, board))
+        assert ticks[0]["teacher_move"] == teacher_move(RULES, direct)
+
 
 class TestEpisodeExplain:
     async def test_out_of_range_board_index_is_a_400(self, api):
@@ -146,3 +206,25 @@ class TestEpisodeExplain:
     async def test_malformed_composite_id_is_a_400(self, api):
         resp = await api.client.get("/api/v1/episodes/nope:abc/explain?tick=0")
         assert resp.status_code == 400
+
+    async def test_gap_tick_is_a_404_not_the_wrong_tick_s_record(self, api):
+        """Regression: the decision lookup was POSITIONAL — with a gap in
+        the records (a stale batch discarded mid-session), decisions[tick]
+        silently returned ANOTHER tick's decision: mislabeled SHAP
+        attribution with no error at all."""
+        board = 1
+        api.repo.decisions = [_decision(board, 0), _decision(board, 2)]
+        # tick 1 has no record → a clean 404 (never a mislabeled 200)
+        resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:{board}/explain?tick=1")
+        assert resp.status_code == 404, resp.text
+        assert "no decisions" in resp.json()["detail"]
+        # tick 2 IS recorded → the lookup succeeds and the request proceeds
+        # to the warm-context check (this session has no warm context)
+        resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:{board}/explain?tick=2")
+        assert resp.status_code == 409, resp.text
+        assert "warm" in resp.json()["detail"]
+
+    async def test_negative_tick_is_a_400(self, api):
+        resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:1/explain?tick=-1")
+        assert resp.status_code == 400, resp.text
+        assert "tick" in resp.json()["detail"]

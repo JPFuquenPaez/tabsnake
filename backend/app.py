@@ -418,6 +418,15 @@ async def episode_replay(composite_id: str) -> dict:
     for tick_map in sess.applied_actions:
         m = tick_map.get(str(board_idx))
         board_moves.append(m)
+    # Join the board's RECORDED decisions (raw/masked probabilities, raw vs
+    # applied move, mask/fallback flags) by tick — scrubbing a replay must
+    # show why the model did what it did, not just the board. Keyed by tick:
+    # a stale batch discarded mid-session leaves a gap, and a tick without
+    # a record simply carries no decision (never a mislabeled one).
+    decisions_by_tick = {
+        d.tick: d.to_dict()
+        for d in await storage.repo.decisions_for_session(sess_id, board_id=board_idx)
+    }
     # Boards are fully independent (per-board seeded RNGs, per-board food),
     # so replaying the ONE board reproduces its episode exactly — without
     # the old GameEngine replay, which stepped EVERY board each tick
@@ -425,6 +434,7 @@ async def episode_replay(composite_id: str) -> dict:
     # boards the caller never asked about.
     from .snake.engine import Board
     from .snake.rules import derive_board_seed
+    from .snake.teacher import teacher_move
 
     b = Board(rules, board_idx, derive_board_seed(int(sess.seeds.get("session", 0)), board_idx))
     ticks = []
@@ -432,12 +442,20 @@ async def episode_replay(composite_id: str) -> dict:
         if not b.alive:
             break
         frame = b.frame()
+        # The teacher is deterministic, so its move at this exact
+        # reconstructed state is computed, not stored — every tick shows
+        # what the expert would have done (disagreement at a glance).
+        tm = teacher_move(rules, b)
         b.step(mv)
-        ticks.append({
+        tick_payload: dict = {
             "tick": i,
             "move": mv,
             "frame": frame,
-        })
+            "teacher_move": tm,
+        }
+        if i in decisions_by_tick:
+            tick_payload["decision"] = decisions_by_tick[i]
+        ticks.append(tick_payload)
     final = b.frame()
     return {
         "episode_id": composite_id,
@@ -463,10 +481,16 @@ async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
         raise HTTPException(
             400, f"board index {board_idx} out of range (session has {sess.n_boards} boards)"
         )
+    if tick < 0:
+        raise HTTPException(400, "tick must be >= 0")
     decisions = await storage.repo.decisions_for_session(sess_id, board_id=board_idx)
-    if not decisions or tick >= len(decisions):
+    # Keyed by tick, NOT positional: a discarded stale batch leaves gaps in
+    # the record list, and decisions[tick] would silently return ANOTHER
+    # tick's decision — mislabeled attribution with no error at all.
+    decisions_by_tick = {d.tick: d for d in decisions}
+    d = decisions_by_tick.get(tick)
+    if d is None:
         raise HTTPException(404, "no decisions recorded at that tick")
-    d = decisions[tick]
     warm = worker.registry.get(
         warm_context_version(sess.context_id, sess.n_estimators, sess.temperature)
     )
