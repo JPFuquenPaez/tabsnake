@@ -14,6 +14,114 @@ import numpy as np
 
 from .models import ContextRecord, EpisodeRecord, SessionRecord, TickDecisionRecord
 
+# Idempotent DDL (design §5, JSONB columns). Module-level so tests can assert
+# the schema contract without a live server.
+#
+# episode_id is TEXT: the app's episode ids are the composite
+# "<session_id>:<board_index>" the API parses (episodes/{id} endpoints) —
+# not a UUID.
+_SCHEMA_DDL = [
+    """CREATE TABLE IF NOT EXISTS contexts (
+        id UUID PRIMARY KEY,
+        schema_version TEXT NOT NULL,
+        strategy TEXT NOT NULL,
+        n_examples INT NOT NULL,
+        n_features INT NOT NULL,
+        class_balance JSONB NOT NULL,
+        storage_uri TEXT NOT NULL,
+        built_at TIMESTAMPTZ NOT NULL,
+        warnings JSONB, aliases JSONB, partitions JSONB,
+        holdout_size INT DEFAULT 0, calibration_size INT DEFAULT 0,
+        metrics JSONB, tabicl_version TEXT, checkpoint TEXT, device TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS sessions (
+        id UUID PRIMARY KEY,
+        context_id UUID REFERENCES contexts(id),
+        policy TEXT NOT NULL,
+        n_boards INT NOT NULL,
+        ticks_per_second FLOAT NOT NULL,
+        rules_config JSONB NOT NULL,
+        seeds JSONB,
+        checkpoint_version TEXT,
+        schema_version TEXT,
+        applied_actions JSONB,
+        started_at TIMESTAMPTZ,
+        status TEXT,
+        abstention_threshold FLOAT,
+        n_estimators INT,
+        temperature FLOAT,
+        label TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS episodes (
+        id UUID PRIMARY KEY,
+        session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
+        board_index INT NOT NULL,
+        apples INT, survival_ticks INT, outcome TEXT, reason TEXT,
+        finished_at TIMESTAMPTZ
+    )""",
+    """CREATE TABLE IF NOT EXISTS tick_decisions (
+        id UUID PRIMARY KEY,
+        episode_id TEXT, session_id UUID, tick INT, board_id INT,
+        snapshot_id JSONB, raw_probabilities JSONB,
+        masked_probabilities JSONB, raw_move TEXT, applied_move TEXT,
+        mask_intervened BOOLEAN, fallback_used BOOLEAN, zero_mass BOOLEAN,
+        tick_latency_ms FLOAT
+    )""",
+    """CREATE INDEX IF NOT EXISTS idx_decisions_session
+       ON tick_decisions (session_id, tick)""",
+    """CREATE TABLE IF NOT EXISTS leaderboard (
+        policy TEXT PRIMARY KEY,
+        mean_apples FLOAT,
+        mean_survival FLOAT,
+        n_sessions INT,
+        detail JSONB
+    )""",
+]
+
+# One tick-decision row. episode_id binds as TEXT (composite id, see above);
+# session_id stays a UUID cast (SessionRecord ids are uuid4 strings).
+_INSERT_DECISION_SQL = """INSERT INTO tick_decisions (id, episode_id, session_id, tick,
+   board_id, snapshot_id, raw_probabilities, masked_probabilities,
+   raw_move, applied_move, mask_intervened, fallback_used,
+   zero_mass, tick_latency_ms)
+   VALUES (CAST(:id AS UUID), :episode_id,
+   CAST(:session_id AS UUID), :tick, :board_id,
+   CAST(:snapshot_id AS JSONB), CAST(:raw_probabilities AS JSONB),
+   CAST(:masked_probabilities AS JSONB), :raw_move, :applied_move,
+   :mask_intervened, :fallback_used, :zero_mass, :tick_latency_ms)"""
+
+_INSERT_LEADERBOARD_SQL = """INSERT INTO leaderboard (policy, mean_apples, mean_survival,
+   n_sessions, detail) VALUES (:policy, :mean_apples, :mean_survival, :n_sessions,
+   CAST(:detail AS JSONB))"""
+
+
+def _leaderboard_params(row: dict) -> dict:
+    """Bind params for one leaderboard row.
+
+    The app's rows carry policy/mean_apples/mean_survival plus free-form keys
+    (outcomes, seed_suite, …) and no n_sessions — it defaults to 1 (one
+    evaluation run). `detail` stores the FULL row so load_leaderboard()
+    returns exactly the shape the JSON store would.
+    """
+    return {
+        "policy": row["policy"],
+        "mean_apples": row["mean_apples"],
+        "mean_survival": row["mean_survival"],
+        "n_sessions": int(row.get("n_sessions", 1)),
+        "detail": _json(row),
+    }
+
+
+def _row_from_leaderboard(row: Any) -> dict:
+    """Rebuild the app's full leaderboard row from a table row (detail)."""
+    m = dict(row._mapping)
+    detail = m.get("detail")
+    if isinstance(detail, str):
+        detail = _json_loads(detail)
+    if isinstance(detail, dict):
+        return detail
+    return {k: v for k, v in m.items() if k != "detail"}
+
 
 class PostgresRepository:
     """Async SQLAlchemy repository for the design §5 schema.
@@ -45,58 +153,8 @@ class PostgresRepository:
         from sqlalchemy import text
 
         maker = await self._ready()
-        stmts = [
-            """CREATE TABLE IF NOT EXISTS contexts (
-                id UUID PRIMARY KEY,
-                schema_version TEXT NOT NULL,
-                strategy TEXT NOT NULL,
-                n_examples INT NOT NULL,
-                n_features INT NOT NULL,
-                class_balance JSONB NOT NULL,
-                storage_uri TEXT NOT NULL,
-                built_at TIMESTAMPTZ NOT NULL,
-                warnings JSONB, aliases JSONB, partitions JSONB,
-                holdout_size INT DEFAULT 0, calibration_size INT DEFAULT 0,
-                metrics JSONB, tabicl_version TEXT, checkpoint TEXT, device TEXT
-            )""",
-            """CREATE TABLE IF NOT EXISTS sessions (
-                id UUID PRIMARY KEY,
-                context_id UUID REFERENCES contexts(id),
-                policy TEXT NOT NULL,
-                n_boards INT NOT NULL,
-                ticks_per_second FLOAT NOT NULL,
-                rules_config JSONB NOT NULL,
-                seeds JSONB,
-                checkpoint_version TEXT,
-                schema_version TEXT,
-                applied_actions JSONB,
-                started_at TIMESTAMPTZ,
-                status TEXT,
-                abstention_threshold FLOAT,
-                n_estimators INT,
-                temperature FLOAT,
-                label TEXT
-            )""",
-            """CREATE TABLE IF NOT EXISTS episodes (
-                id UUID PRIMARY KEY,
-                session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
-                board_index INT NOT NULL,
-                apples INT, survival_ticks INT, outcome TEXT, reason TEXT,
-                finished_at TIMESTAMPTZ
-            )""",
-            """CREATE TABLE IF NOT EXISTS tick_decisions (
-                id UUID PRIMARY KEY,
-                episode_id UUID, session_id UUID, tick INT, board_id INT,
-                snapshot_id JSONB, raw_probabilities JSONB,
-                masked_probabilities JSONB, raw_move TEXT, applied_move TEXT,
-                mask_intervened BOOLEAN, fallback_used BOOLEAN, zero_mass BOOLEAN,
-                tick_latency_ms FLOAT
-            )""",
-            """CREATE INDEX IF NOT EXISTS idx_decisions_session
-               ON tick_decisions (session_id, tick)""",
-        ]
         async with maker() as session:
-            for stmt in stmts:
+            for stmt in _SCHEMA_DDL:
                 await session.execute(text(stmt))
             await session.commit()
 
@@ -260,17 +318,7 @@ class PostgresRepository:
             for r in records:
                 d = r.to_dict()
                 await session.execute(
-                    text(
-                        """INSERT INTO tick_decisions (id, episode_id, session_id, tick,
-                           board_id, snapshot_id, raw_probabilities, masked_probabilities,
-                           raw_move, applied_move, mask_intervened, fallback_used,
-                           zero_mass, tick_latency_ms)
-                           VALUES (CAST(:id AS UUID), CAST(:episode_id AS UUID),
-                           CAST(:session_id AS UUID), :tick, :board_id,
-                           CAST(:snapshot_id AS JSONB), CAST(:raw_probabilities AS JSONB),
-                           CAST(:masked_probabilities AS JSONB), :raw_move, :applied_move,
-                           :mask_intervened, :fallback_used, :zero_mass, :tick_latency_ms)"""
-                    ),
+                    text(_INSERT_DECISION_SQL),
                     {
                         **d,
                         "snapshot_id": _json(d["snapshot_id"]),
@@ -308,15 +356,7 @@ class PostgresRepository:
             await session.execute(text("DELETE FROM leaderboard"))
             for r in rows:
                 await session.execute(
-                    text(
-                        """INSERT INTO leaderboard (policy, mean_apples, mean_survival,
-                           n_sessions, detail) VALUES (:policy, :mean_apples,
-                           :mean_survival, :n_sessions, CAST(:detail AS JSONB))"""
-                    ),
-                    {
-                        **r,
-                        "detail": _json(r.get("detail", {})),
-                    },
+                    text(_INSERT_LEADERBOARD_SQL), _leaderboard_params(r)
                 )
             await session.commit()
 
@@ -326,7 +366,7 @@ class PostgresRepository:
         maker = await self._ready()
         async with maker() as session:
             rows = (await session.execute(text("SELECT * FROM leaderboard ORDER BY mean_apples DESC"))).all()
-        return [dict(r._mapping) for r in rows]
+        return [_row_from_leaderboard(r) for r in rows]
 
 
 # -- JSON helpers ----------------------------------------------------------------
@@ -334,6 +374,12 @@ def _json(v: Any) -> str:
     import json as _j
 
     return _j.dumps(v, default=str)
+
+
+def _json_loads(v: str) -> Any:
+    import json as _j
+
+    return _j.loads(v)
 
 
 def _row_to_context(row: Any) -> ContextRecord:

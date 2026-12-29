@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 import numpy as np
@@ -45,10 +46,27 @@ from .storage.models import ContextRecord, SessionRecord, new_id, now_iso
 
 settings = get_settings()
 
+
+@asynccontextmanager
+async def _lifespan(_: Any):
+    """Startup: ensure the storage schema exists before serving.
+
+    The Postgres adapter creates its tables here (idempotent) — create_schema()
+    was previously never invoked, so every postgres-backed query failed until
+    the tables were created out-of-band. The JSON store needs no migration
+    (its files are created lazily), so only repos exposing create_schema run it.
+    """
+    create_schema = getattr(storage.repo, "create_schema", None)
+    if create_schema is not None:
+        await create_schema()
+    yield
+
+
 app = FastAPI(
     title="TabICL-Powered Snake — System One Game Decider",
     version="0.1.0",
     description="TabICL plays Snake by imitating a heuristic teacher over tabular board encodings.",
+    lifespan=_lifespan,
 )
 app.add_middleware(
     CORSMiddleware,
