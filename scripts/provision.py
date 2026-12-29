@@ -82,6 +82,7 @@ async def main() -> None:
         n_examples=res.n_examples,
         n_features=N_FEATURES,
         class_balance=res.class_balance,
+        rules_config=rules.to_dict(),
         storage_uri=uri,
         built_at=now_iso(),
         warnings=res.warnings,
