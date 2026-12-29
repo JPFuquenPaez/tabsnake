@@ -22,7 +22,11 @@ dev = [
     "ruff>=0.16",
 ]
 science = [
-    "shap>=0.45",   # tabicl.shap integration (also auto-installed by tabicl extras)
+    # tabicl.shap (SHAP attributions for the explain endpoint) hard-imports
+    # shap, matplotlib, numba and shapiq at module level — installed via
+    # tabicl's own [shap] extra so the pins match upstream instead of
+    # guessing each transitive version.
+    "tabicl[shap]>=2.2.0",
 ]
 
 [project.optional-dependencies]

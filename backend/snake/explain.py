@@ -17,8 +17,13 @@ from .encoder import FEATURES_V1
 
 
 def shap_available() -> bool:
+    """True only when the tabicl.shap path can actually import: it needs
+    BOTH shap and matplotlib (tabicl.shap imports matplotlib at module
+    level for its own plotting helpers, which this project never calls —
+    checking merely `import shap` reported available while the endpoint
+    500'd on the missing matplotlib)."""
     try:
-        import shap  # noqa: F401
+        from tabicl.shap import get_shap_values  # noqa: F401
 
         return True
     except Exception:  # noqa: BLE001
@@ -28,8 +33,15 @@ def shap_available() -> bool:
 def get_shap_values(estimator: Any, X_sample: np.ndarray) -> dict[str, Any]:
     """SHAP contributions for a batch of state rows (design §4.9).
 
-    Returns a JSON-safe structure: per row, per move-class, feature →
-    contribution. The replay UI renders waterfalls from this.
+    Returns a typed, JSON-safe contract the replay UI renders waterfalls
+    from. A raw shap.Explanation is NOT JSON-serializable — the previous
+    generic conversion str()'d it into a useless repr:
+
+      feature_names — the 35 schema-v1 features
+      classes       — the estimator's class order (move names)
+      values        — [rows][features][classes]: each feature's contribution
+                      to each class's score
+      base_values   — the all-NaN-background baseline (or None)
     """
     if not shap_available():
         raise RuntimeError("shap is not installed — install the science extras (uv sync --group science)")
@@ -40,7 +52,24 @@ def get_shap_values(estimator: Any, X_sample: np.ndarray) -> dict[str, Any]:
         X_test=X_sample,
         attribute_names=list(FEATURES_V1),
     )
-    return _to_json_safe(sv)
+    values = np.asarray(sv.values, dtype=np.float64)
+    if values.ndim == 2:  # single-output explainer → restore the class axis
+        values = values[:, :, np.newaxis]
+    classes = [str(c) for c in estimator.classes_]
+    if values.shape[-1] != len(classes):
+        raise RuntimeError(
+            f"shap produced {values.shape[-1]} output(s) for {len(classes)} classes — "
+            "refusing to mislabel attributions"
+        )
+    base = getattr(sv, "base_values", None)
+    return {
+        "feature_names": list(FEATURES_V1),
+        "classes": classes,
+        "values": _to_json_safe(values),
+        "base_values": _to_json_safe(np.asarray(base, dtype=np.float64))
+        if base is not None
+        else None,
+    }
 
 
 def _to_json_safe(value: Any) -> Any:
