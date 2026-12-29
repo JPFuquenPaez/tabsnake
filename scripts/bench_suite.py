@@ -48,6 +48,10 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--latency-seconds", type=float, default=10.0)
     p.add_argument("--skip-model", action="store_true", help="no context, no model — random/teacher baselines only")
     p.add_argument("--data-dir", type=str, default=None, help="scratch data dir (default: fresh temp dir, kept)")
+    p.add_argument("--reuse-context", action="store_true",
+                   help="skip provisioning; reuse the most recent context in --data-dir")
+    p.add_argument("--context-id", type=str, default=None,
+                   help="with --reuse-context: a specific context id from --data-dir")
     return p.parse_args()
 
 
@@ -160,7 +164,19 @@ async def main() -> None:
     print(f"scratch data dir (kept): {data_dir}")
 
     ctx_record: dict | None = None
-    if not args.skip_model:
+    if args.reuse_context:
+        records = json.loads((Path(data_dir) / "storage" / "contexts.json").read_text())
+        recs = records if isinstance(records, list) else list(records.values())
+        if not recs:
+            raise SystemExit("--reuse-context: no contexts in the data dir — drop the flag to provision one")
+        if args.context_id:
+            ctx_record = next((r for r in recs if r["id"] == args.context_id), None)
+            if ctx_record is None:
+                raise SystemExit(f"context {args.context_id} not found in the data dir")
+        else:
+            ctx_record = recs[-1]
+        print(f"reusing context {ctx_record['id']} — {ctx_record['n_examples']} rows")
+    elif not args.skip_model:
         print(f"provisioning fresh context: {args.episodes} episodes, budget {args.budget}, "
               f"seed {args.generation_seed}…")
         t0 = time.perf_counter()
@@ -207,6 +223,7 @@ async def main() -> None:
             # Warm the KV cache on a 1-board session, then PAUSE the live
             # loop — the leaderboard below must have the model thread to
             # itself. The session seed pins the warm estimator's seed.
+            print("warming the KV cache (a first run also downloads the ~110 MB checkpoint)…")
             t0 = time.perf_counter()
             r = await client.post(
                 f"/api/v1/sessions?context_id={ctx_record['id']}&policy=assisted&n_boards=1"
