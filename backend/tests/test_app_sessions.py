@@ -1,0 +1,153 @@
+"""API regression tests for POST /api/v1/sessions (design §4.5).
+
+The app's module-level worker/storage/artifacts are replaced with fakes
+(no model downloads, no disk writes). The orchestrator, engine, policies
+and metrics are REAL — the tick loop runs against a deterministic fake
+inference worker.
+"""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend import app as app_module  # noqa: E402
+from backend.snake.encoder import N_FEATURES, SCHEMA_VERSION  # noqa: E402
+from backend.snake.rules import MOVES  # noqa: E402
+from backend.snake.tabicl_runner import (  # noqa: E402
+    BatchDecision,
+    make_batch_identity,
+)
+
+FAKE_CTX_ID = "ctx-test"
+
+
+@dataclass
+class FakeWorker:
+    """Deterministic stand-in for SnakeInferenceWorker (records calls)."""
+
+    prepare_calls: list[dict] = field(default_factory=list)
+
+    async def prepare_context(
+        self, X, y, context_version, *, n_estimators=8, temperature=0.9, seed=42
+    ):
+        self.prepare_calls.append(
+            {
+                "context_version": context_version,
+                "n_estimators": n_estimators,
+                "temperature": temperature,
+                "seed": seed,
+            }
+        )
+        return context_version
+
+    async def decide_batch(self, batch):
+        n = len(batch["board_ids"])
+        return BatchDecision(
+            moves=[MOVES[0]] * n,
+            probabilities=np.full((n, len(MOVES)), 1.0 / len(MOVES)),
+            action_order=list(MOVES),
+            batch_identity=make_batch_identity(
+                batch["session_id"],
+                batch["generation"],
+                batch["pause_epoch"],
+                batch["tick_id"],
+                batch["board_ids"],
+            ),
+            latency_ms=0.1,
+        )
+
+
+class FakeRepo:
+    def __init__(self):
+        self.contexts = {
+            FAKE_CTX_ID: SimpleNamespace(
+                schema_version=SCHEMA_VERSION, storage_uri="fake://ctx"
+            )
+        }
+        self.saved_decisions = 0
+        self.saved_sessions: list = []
+
+    async def get_context(self, ctx_id):
+        return self.contexts.get(ctx_id)
+
+    async def get_session(self, sid):
+        return None
+
+    async def save_decisions(self, rows):
+        self.saved_decisions += len(rows)
+
+    async def save_episodes(self, eps):
+        pass
+
+    async def save_session(self, sess):
+        self.saved_sessions.append(sess)
+
+
+class FakeArtifacts:
+    def load_npz(self, uri):
+        # 8 context rows, all labeled MOVES[0] — enough for prepare_context
+        return {
+            "X_context": np.zeros((8, N_FEATURES), dtype=np.float64),
+            "y_context": np.zeros(8, dtype=np.int64),
+        }
+
+
+class FakeStorage:
+    def __init__(self):
+        self.repo = FakeRepo()
+        self.artifacts = FakeArtifacts()
+
+
+@pytest.fixture
+async def api(monkeypatch):
+    """The real app with faked worker/storage/artifacts."""
+    worker = FakeWorker()
+    storage = FakeStorage()
+    monkeypatch.setattr(app_module, "worker", worker)
+    monkeypatch.setattr(app_module, "storage", storage)
+    monkeypatch.setattr(app_module, "artifacts", storage.artifacts)
+    monkeypatch.setattr(app_module, "_context_cache", {})
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test"
+    ) as client:
+        yield SimpleNamespace(client=client, worker=worker, repo=storage.repo)
+    # Stop any sessions the test started. The loop may already have finished
+    # (snake died); a second _finish is harmless with the fake storage.
+    for orch in list(app_module.sessions.values()):
+        await orch.stop()
+    app_module.sessions.clear()
+
+
+SESSION_PARAMS = {
+    "context_id": FAKE_CTX_ID,
+    "policy": "pure",
+    "n_boards": 1,
+    "ticks_per_second": 20.0,
+    # RulesConfig default start_head=(2, 10) needs height >= 11
+    "width": 5,
+    "height": 11,
+    "step_limit": 50,
+}
+
+
+class TestSessionCreation:
+    async def test_context_prep_uses_the_session_seed(self, api):
+        """Regression: prepare_context used to receive n_estimators as its
+        seed (a copy-paste bug) — it must receive the SESSION seed."""
+        resp = await api.client.post(
+            "/api/v1/sessions", params={**SESSION_PARAMS, "seed": 1234}
+        )
+        assert resp.status_code == 200, resp.text
+        sess = resp.json()["session"]
+        assert sess["seeds"]["session"] == 1234
+        assert len(api.worker.prepare_calls) == 1
+        assert api.worker.prepare_calls[0]["seed"] == 1234

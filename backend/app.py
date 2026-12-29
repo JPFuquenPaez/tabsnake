@@ -265,7 +265,7 @@ async def start_session(
     try:
         await worker.prepare_context(
             X, y, context_id,
-            n_estimators=n_estimators, temperature=temperature, seed=sess.n_estimators,
+            n_estimators=n_estimators, temperature=temperature, seed=sess.seeds["session"],
         )
     except Exception as exc:
         raise HTTPException(503, f"context preparation failed: {exc}") from exc
