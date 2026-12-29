@@ -229,8 +229,11 @@ async def main() -> None:
     print(json.dumps(meta, indent=2))
     report: dict = {"meta": meta, "leaderboard": [], "errors": [], "holdout": None, "latency": None}
 
+    # generous read timeout: the TabICL suite at default config (3 policies ×
+    # 36 boards × ≤200 ticks, each tick an n_estimators=8 batched predict on
+    # MPS) can run past 15 minutes — nothing else bounds the endpoint
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_module.app), base_url="http://bench", timeout=900.0
+        transport=httpx.ASGITransport(app=app_module.app), base_url="http://bench", timeout=3600.0
     ) as client:
         warm_session: str | None = None
         if ctx_record is not None:
