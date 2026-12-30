@@ -86,13 +86,22 @@ export function calibration(ctxId: string) {
 // -- sessions ----------------------------------------------------------------
 
 export async function listSessions() {
-  // The API nests each session under "session" (with a live flag beside
-  // it) — the rail used to consume the wrapper objects directly, so every
+  // The API nests each entry under "session". For a live session the
+  // record fields are merged into that object together with live/state/
+  // metrics (live sits INSIDE session; only the single-session endpoint
+  // puts it beside). Unwrap here so consumers get real SessionRecords —
+  // the rail used to consume the wrapper objects directly, so every
   // label/key read undefined: session items rendered as "· boards · tps"
-  // and React warned about missing keys. Unwrap here so consumers get
-  // real SessionRecords.
-  const r = await request<{ sessions: { session: SessionRecord; live?: boolean }[] }>("/sessions");
-  return { sessions: r.sessions.map((x) => ({ ...x.session, live: x.live })) };
+  // and React warned about missing keys.
+  const r = await request<{
+    sessions: {
+      session: SessionRecord & { live?: boolean; state?: unknown };
+      live?: boolean;
+    }[];
+  }>("/sessions");
+  return {
+    sessions: r.sessions.map((x) => ({ ...x.session, live: x.session.live ?? x.live })),
+  };
 }
 
 export function getSession(id: string) {

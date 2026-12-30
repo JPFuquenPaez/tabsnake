@@ -223,6 +223,37 @@ class TestContextBuild:
         assert _NS(**ctx.to_dict()).rules_config == rules.to_dict()
 
 
+class TestSessionListing:
+    """GET /sessions — live sessions must be listable with their record.
+
+    Session rows are first written at finish; before that the only source
+    of truth is the orchestrator's in-memory record. The list payload used
+    to send a bare {live, state, metrics} blob for them — no id, no label,
+    no policy — so the rail rendered blank items with undefined keys.
+    FakeRepo.get_session() returns None unconditionally, which is exactly
+    the never-finished-yet case."""
+
+    async def test_live_session_carries_its_record_fields(self, api):
+        r = await api.client.post("/api/v1/sessions", params=SESSION_PARAMS)
+        assert r.status_code == 200, r.text
+        sid = r.json()["session"]["id"]
+
+        resp = await api.client.get("/api/v1/sessions")
+        assert resp.status_code == 200, resp.text
+        entries = {
+            e["session"]["id"]: e["session"] for e in resp.json()["sessions"]
+        }
+        assert sid in entries, "live session missing from the list"
+        entry = entries[sid]
+        assert entry["policy"] == "pure"
+        assert entry["label"] == "pure × 1 boards"
+        assert entry["n_boards"] == 1
+        # the UI's live marker: inside the session object (the single-session
+        # finished endpoint puts it beside — both shapes unwrap to the flag)
+        assert entry["live"] is True
+        assert entry["state"]["status"] in ("running", "paused", "finished")
+
+
 class TestAbstentionControl:
     """POST /control action=abstention — live threshold tuning (design §4.8:
     the abstention threshold is a policy dial, not a build-time constant)."""

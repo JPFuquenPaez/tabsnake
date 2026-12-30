@@ -348,7 +348,13 @@ async def get_session_status(sess_id: str) -> dict:
 
 async def _session_status_payload(sess_id: str, orch: GameOrchestrator) -> dict:
     sess = await storage.repo.get_session(sess_id)
-    payload = (sess.to_dict() if sess else {}) | {
+    if sess is None:
+        # Session records are first persisted at finish — a running session
+        # has no stored row yet. Fall back to the orchestrator's in-memory
+        # record so the list shows live sessions from tick 0 (with id,
+        # label, policy) instead of a bare {live, state, metrics} blob.
+        sess = orch.session
+    payload = sess.to_dict() | {
         "live": True,
         "state": {
             "status": orch.state.status,
