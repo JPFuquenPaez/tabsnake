@@ -514,9 +514,14 @@ async def episode_explain(composite_id: str, tick: int = Query(0)) -> dict:
         b.step(tick_map.get(str(board_idx)))
     if not b.alive:
         raise HTTPException(410, "board dead at that tick")
-    from .snake.encoder import encode_state, feats_row
+    # NOTE: this used to import a feats_row() that never existed in the
+    # encoder — the endpoint 500'd on ImportError the moment anything got
+    # past the (previously always-failing) shap availability guard, so no
+    # run had ever reached here. encode_states is the real batch API.
+    from .snake.encoder import encode_states
 
-    row = feats_row(encode_state(rules, b))
+    X_rows, _ = encode_states(rules, [b])
+    row = X_rows[0]
     try:
         sv = await run_model_call(
             get_shap_values, warm.estimator, np.asarray([row])

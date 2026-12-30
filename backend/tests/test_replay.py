@@ -228,3 +228,35 @@ class TestEpisodeExplain:
         resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:1/explain?tick=-1")
         assert resp.status_code == 400, resp.text
         assert "tick" in resp.json()["detail"]
+
+    async def test_explain_encodes_the_replayed_state(self, api, monkeypatch):
+        """Regression: the endpoint imported feats_row from the encoder —
+        a function that NEVER existed. Nothing ever reached that line
+        (the shap guard 503'd first in every environment), so the
+        ImportError only surfaced in the first live run. This exercises
+        the real state-encoding path: encode_states on the replayed board
+        → exactly one 35-feature row handed to the model call."""
+        board = 1
+        api.repo.decisions = [_decision(board, 0)]
+        fake_warm = SimpleNamespace(estimator=object())
+        monkeypatch.setattr(
+            app_module.worker, "registry",
+            SimpleNamespace(get=lambda key, default=None: fake_warm),
+        )
+        monkeypatch.setattr(app_module, "shap_available", lambda: True)
+        seen: dict = {}
+
+        def fake_shap(estimator, X_sample):
+            seen["shape"] = tuple(X_sample.shape)
+            return {"feature_names": [], "classes": [], "values": [], "base_values": None}
+
+        async def fake_run(fn, *args):
+            return fn(*args)
+
+        monkeypatch.setattr(app_module, "get_shap_values", fake_shap)
+        monkeypatch.setattr(app_module, "run_model_call", fake_run)
+
+        resp = await api.client.get(f"/api/v1/episodes/{SESS_ID}:{board}/explain?tick=0")
+        assert resp.status_code == 200, resp.text
+        assert seen["shape"] == (1, 35)  # the real encoder ran, one state row
+        assert resp.json()["decision"]["tick"] == 0

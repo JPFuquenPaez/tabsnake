@@ -147,7 +147,7 @@ All settings are `SNAKE_`-prefixed environment variables (pydantic-settings):
 ## Testing & CI
 
 ```bash
-uv run pytest -m "not slow"   # fast suite (110 tests) — the developer loop
+uv run pytest -m "not slow"   # fast suite — the developer loop
 uv run pytest -m slow         # model-weight tests (checkpoints; excluded by default)
 uv run ruff check .           # lint (repo-wide clean)
 cd frontend && npm ci && npm run build   # TypeScript check + build
