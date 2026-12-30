@@ -978,6 +978,12 @@ button svg {
   vertical-align: -1px;
 }
 
+.ep-refresh {
+  font-size: 10px;
+  padding: 1px 8px;
+  vertical-align: 1px;
+}
+
 /* responsive */
 
 @media (max-width: 1100px) {

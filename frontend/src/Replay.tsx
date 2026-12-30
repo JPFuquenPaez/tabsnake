@@ -49,19 +49,19 @@ export function ReplayBrowser({
   const [shapErr, setShapErr] = useState("");
   const [shapBusy, setShapBusy] = useState(false);
 
+  async function loadEpisodes() {
+    setErr("");
+    try {
+      const r = await sessionEpisodes(session.id);
+      setEpisodes(r.episodes);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await sessionEpisodes(session.id);
-        if (!cancelled) setEpisodes(r.episodes);
-      } catch (e) {
-        if (!cancelled) setErr(e instanceof Error ? e.message : String(e));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    void loadEpisodes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
   // playback timer
@@ -126,6 +126,10 @@ export function ReplayBrowser({
 
   async function loadExplain() {
     if (!replay) return;
+    // Inspecting a tick means inspecting THIS tick: stop playback first —
+    // each tick change invalidates the waterfall, so an auto-playing
+    // replay would wipe the result within 120ms of it arriving.
+    setPlaying(false);
     setShapErr("");
     setShapBusy(true);
     try {
@@ -176,7 +180,17 @@ export function ReplayBrowser({
 
         <div className="replay-body">
           <div className="episode-list">
-            <h4>Episodes ({episodes?.length ?? 0})</h4>
+            <h4>
+              Episodes ({episodes?.length ?? 0}){" "}
+              <button className="ep-refresh" onClick={() => void loadEpisodes()}>
+                refresh
+              </button>
+            </h4>
+            {episodes !== null && episodes.length === 0 && (
+              <div className="muted small">
+                no episodes yet — episode records land when the session stops
+              </div>
+            )}
             {episodes === null ? (
               <div className="muted">loading…</div>
             ) : (
