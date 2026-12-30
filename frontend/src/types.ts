@@ -52,6 +52,7 @@ export type WsEvent =
   | { type: "keepalive"; tick: number; status: string; frames: Frame[]; decisions: BoardDecision[] }
   | { type: "paused" | "resumed"; tick: number }
   | { type: "speed_changed"; tps: number }
+  | { type: "abstention_changed"; threshold: number }
   | { type: "tick_overrun"; tick: number; latency_ms: number; budget_ms: number }
   | { type: "decision_discarded"; tick: number; reason: string; echoed: Record<string, unknown>; expected: Record<string, unknown> }
   | { type: "teacher_fallback"; tick: number; reason: string }

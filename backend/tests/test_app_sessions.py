@@ -221,3 +221,72 @@ class TestContextBuild:
         assert ctx.rules_config == rules.to_dict()
         # and the record round-trips through to_dict/from_dict
         assert _NS(**ctx.to_dict()).rules_config == rules.to_dict()
+
+
+class TestAbstentionControl:
+    """POST /control action=abstention — live threshold tuning (design §4.8:
+    the abstention threshold is a policy dial, not a build-time constant)."""
+
+    async def test_threshold_applies_to_the_live_session(self, api):
+        r = await api.client.post(
+            "/api/v1/sessions",
+            params={
+                **SESSION_PARAMS,
+                "policy": "assisted_abstention",
+                "abstention_threshold": 0.35,
+            },
+        )
+        assert r.status_code == 200, r.text
+        sid = r.json()["session"]["id"]
+
+        resp = await api.client.post(
+            f"/api/v1/sessions/{sid}/control",
+            params={"action": "abstention", "threshold": 0.6},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["abstention_threshold"] == pytest.approx(0.6)
+        # the live orchestrator (what the policy reads each tick) carries it,
+        # and so does the session record (what reports/replays will show)
+        orch = app_module.sessions[sid]
+        assert orch.abstention_threshold == pytest.approx(0.6)
+        assert orch.session.abstention_threshold == pytest.approx(0.6)
+
+    async def test_threshold_is_clamped_not_rejected(self, api):
+        """A stray value must never silently disable abstention (1.0 would),
+        so the backend clamps to [0.05, 0.95] like the create endpoint."""
+        r = await api.client.post(
+            "/api/v1/sessions",
+            params={**SESSION_PARAMS, "policy": "assisted_abstention"},
+        )
+        assert r.status_code == 200, r.text
+        sid = r.json()["session"]["id"]
+
+        resp = await api.client.post(
+            f"/api/v1/sessions/{sid}/control",
+            params={"action": "abstention", "threshold": 0.01},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["abstention_threshold"] == pytest.approx(0.05)
+
+        resp = await api.client.post(
+            f"/api/v1/sessions/{sid}/control",
+            params={"action": "abstention", "threshold": 3.0},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["abstention_threshold"] == pytest.approx(0.95)
+
+    async def test_missing_threshold_is_a_400(self, api):
+        r = await api.client.post(
+            "/api/v1/sessions",
+            params={**SESSION_PARAMS, "policy": "assisted_abstention"},
+        )
+        assert r.status_code == 200, r.text
+        sid = r.json()["session"]["id"]
+
+        resp = await api.client.post(
+            f"/api/v1/sessions/{sid}/control", params={"action": "abstention"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert "threshold" in resp.json()["detail"]

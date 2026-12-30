@@ -137,6 +137,12 @@ function applyEvent(s: StreamState, msg: WsEvent): StreamState {
       return pushEvent({ ...s, status: "running" }, "resumed", `resumed at tick ${msg.tick}`);
     case "speed_changed":
       return pushEvent(s, "speed", `speed → ${msg.tps.toFixed(1)} ticks/s`);
+    case "abstention_changed":
+      return pushEvent(
+        s,
+        "abstention",
+        `abstention threshold → ${msg.threshold.toFixed(2)}`,
+      );
     case "tick_overrun":
       return pushEvent(
         s,

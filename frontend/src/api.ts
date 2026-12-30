@@ -119,11 +119,12 @@ export function startSession(params: {
 
 export function controlSession(
   id: string,
-  action: "pause" | "resume" | "step" | "speed" | "stop",
+  action: "pause" | "resume" | "step" | "speed" | "abstention" | "stop",
   tps?: number,
+  threshold?: number,
 ) {
-  return request<{ ok: boolean; status: string; tps: number }>(
-    `/sessions/${id}/control${qs({ action, tps })}`,
+  return request<{ ok: boolean; status: string; tps: number; abstention_threshold: number }>(
+    `/sessions/${id}/control${qs({ action, tps, threshold })}`,
     { method: "POST" },
   );
 }

@@ -325,6 +325,14 @@ export function Arena({
   const stream = useSessionStream(sessionId);
   const [focus, setFocus] = useState<number | null>(null);
   const [tpsInput, setTpsInput] = useState<string>("8");
+  const [abstainInput, setAbstainInput] = useState<string>("0.35");
+
+  // sync the threshold box when the session changes (the backend clamps to
+  // [0.05, 0.95]; live adjustments echo back through the session record)
+  useEffect(() => {
+    if (session) setAbstainInput(String(session.abstention_threshold ?? 0.35));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
 
   useEffect(() => {
     if (focus === null && stream.frames.length) setFocus(stream.frames[0].id);
@@ -362,6 +370,18 @@ export function Arena({
     setCtrlErr("");
     try {
       await controlSession(sessionId, "speed", Math.max(0.5, Math.min(20, tps)));
+    } catch (e) {
+      setCtrlErr(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function setAbstention() {
+    const t = Number(abstainInput);
+    if (!Number.isFinite(t)) return;
+    setCtrlErr("");
+    try {
+      // the backend clamps too — this is just client-side UX hygiene
+      await controlSession(sessionId, "abstention", undefined, Math.max(0.05, Math.min(0.95, t)));
     } catch (e) {
       setCtrlErr(e instanceof Error ? e.message : String(e));
     }
@@ -409,6 +429,20 @@ export function Arena({
               />
               <button onClick={speed}>Set speed</button>
             </span>
+            {session.policy === "assisted_abstention" && (
+              <span
+                className="speed"
+                title="teacher fallback below this max probability — applies from the next tick"
+              >
+                <input
+                  value={abstainInput}
+                  onChange={(e) => setAbstainInput(e.target.value)}
+                  style={{ width: 48 }}
+                  aria-label="abstention threshold"
+                />
+                <button onClick={setAbstention}>Set threshold</button>
+              </span>
+            )}
             <button className="danger" onClick={() => ctrl("stop")}><IconStop /> Stop</button>
             <a
               className="btn-link"

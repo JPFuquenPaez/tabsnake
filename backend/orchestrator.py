@@ -161,6 +161,19 @@ class GameOrchestrator:
         self._speed_changed.set()
         self._emit("speed_changed", {"tps": tps})
 
+    async def set_abstention(self, threshold: float) -> None:
+        """Live-adjust the abstention threshold (assisted_abstention policy).
+
+        Applies from the next tick — the policy reads the orchestrator's
+        current value every tick, so mid-session tuning is safe. The session
+        record is updated too so replays and reports reflect what was in
+        effect when the session ended.
+        """
+        threshold = max(0.05, min(0.95, float(threshold)))
+        self.abstention_threshold = threshold
+        self.session.abstention_threshold = threshold
+        self._emit("abstention_changed", {"threshold": threshold})
+
     # -- the tick loop ---------------------------------------------------------
     async def _run(self) -> None:
         session = self.session

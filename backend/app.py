@@ -368,7 +368,8 @@ async def _session_status_payload(sess_id: str, orch: GameOrchestrator) -> dict:
 
 @app.post("/api/v1/sessions/{sess_id}/control")
 async def control_session(sess_id: str, action: str = Query(...),
-                          tps: float | None = Query(None)) -> dict:
+                          tps: float | None = Query(None),
+                          threshold: float | None = Query(None)) -> dict:
     orch = sessions.get(sess_id)
     if orch is None:
         raise HTTPException(404, "session not found (live sessions only)")
@@ -382,12 +383,24 @@ async def control_session(sess_id: str, action: str = Query(...),
         if tps is None:
             raise HTTPException(400, "speed requires tps")
         await orch.set_speed(tps)
+    elif action == "abstention":
+        # Live abstention threshold for assisted_abstention sessions. The
+        # UI only shows the control for that policy; the backend clamps to
+        # [0.05, 0.95] so a stray value can never disable abstention.
+        if threshold is None:
+            raise HTTPException(400, "abstention requires threshold")
+        await orch.set_abstention(threshold)
     elif action == "stop":
         await orch.stop()
         sessions.pop(sess_id, None)
     else:
-        raise HTTPException(400, "action must be pause|resume|step|speed|stop")
-    return {"ok": True, "status": orch.state.status, "tps": orch.state.ticks_per_second}
+        raise HTTPException(400, "action must be pause|resume|step|speed|abstention|stop")
+    return {
+        "ok": True,
+        "status": orch.state.status,
+        "tps": orch.state.ticks_per_second,
+        "abstention_threshold": orch.abstention_threshold,
+    }
 
 
 @app.get("/api/v1/sessions/{sess_id}/episodes")
