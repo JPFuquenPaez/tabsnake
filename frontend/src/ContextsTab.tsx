@@ -125,7 +125,7 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
                 >
                   <td>{c.id.slice(0, 8)}</td>
                   <td className="muted small">
-                    {c.rules_config ? (
+                    {c.rules_config && c.rules_config.width ? (
                       `${c.rules_config.width}×${c.rules_config.height}${c.rules_config.wrap ? " wrap" : ""}`
                     ) : (
                       <span title="legacy context — rules not recorded; treated as default 20×20">
