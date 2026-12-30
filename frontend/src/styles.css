@@ -972,6 +972,12 @@ select:focus {
   align-items: center;
 }
 
+/* vector icons inside buttons line up with the label */
+
+button svg {
+  vertical-align: -1px;
+}
+
 /* responsive */
 
 @media (max-width: 1100px) {

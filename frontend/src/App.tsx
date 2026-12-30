@@ -8,6 +8,7 @@ import { Monitoring } from "./Monitoring";
 import { ReplayBrowser } from "./Replay";
 import { Showdown } from "./Showdown";
 import { listContexts } from "./api";
+import { IconFilm } from "./icons";
 import type { ContextRecord, SessionRecord } from "./types";
 
 type Tab = "arena" | "showdown" | "contexts" | "monitoring";
@@ -81,7 +82,7 @@ export default function App() {
           <SessionList onPick={pickSession} activeId={activeSession?.id ?? null} refreshKey={refreshKey} />
           {activeSession && (
             <button className="rail-replay" onClick={() => setReplayOpen(true)}>
-              📼 Episodes / Replay
+              <IconFilm /> Episodes / Replay
             </button>
           )}
         </aside>

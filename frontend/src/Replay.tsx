@@ -13,6 +13,14 @@ import { useEffect, useMemo, useState } from "react";
 import { episodeExplain, episodeReplay, sessionEpisodes } from "./api";
 import { BoardCanvas } from "./BoardCanvas";
 import { ProbBars } from "./ProbBars";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconPause,
+  IconPlay,
+  IconRewind,
+  IconX,
+} from "./icons";
 import type {
   EpisodeRecord,
   ExplainResponse,
@@ -130,7 +138,7 @@ export function ReplayBrowser({
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>Episodes & replay — {session.label || session.policy}</h3>
-          <button onClick={onClose}>✕ close</button>
+          <button onClick={onClose}><IconX /> close</button>
         </div>
 
         {err && <div className="error">{err}</div>}
@@ -159,7 +167,7 @@ export function ReplayBrowser({
                       <td className="num">{ep.survival_ticks}</td>
                       <td>{ep.outcome}</td>
                       <td>
-                        <button onClick={() => loadReplay(ep)}>▶ replay</button>
+                        <button onClick={() => loadReplay(ep)}><IconPlay /> replay</button>
                       </td>
                     </tr>
                   ))}
@@ -180,21 +188,33 @@ export function ReplayBrowser({
                   pixelSize={16}
                 />
                 <div className="replay-controls">
-                  <button onClick={() => setPlaying((p) => !p)} disabled={replay.ticks.length === 0}>
-                    {playing ? "⏸" : "▶"}
+                  <button
+                    onClick={() => setPlaying((p) => !p)}
+                    disabled={replay.ticks.length === 0}
+                    aria-label={playing ? "pause replay" : "play replay"}
+                  >
+                    {playing ? <IconPause size={14} /> : <IconPlay size={14} />}
                   </button>
-                  <button onClick={() => setTickIdx(0)} disabled={tickIdx === 0}>⏮</button>
+                  <button
+                    onClick={() => setTickIdx(0)}
+                    disabled={tickIdx === 0}
+                    aria-label="jump to first tick"
+                  >
+                    <IconRewind size={14} />
+                  </button>
                   <button
                     onClick={() => setTickIdx((i) => Math.max(0, i - 1))}
                     disabled={tickIdx === 0}
+                    aria-label="previous tick"
                   >
-                    ←
+                    <IconChevronLeft size={14} />
                   </button>
                   <button
                     onClick={() => setTickIdx((i) => Math.min(replay.ticks.length - 1, i + 1))}
                     disabled={tickIdx >= replay.ticks.length - 1}
+                    aria-label="next tick"
                   >
-                    →
+                    <IconChevronRight size={14} />
                   </button>
                   <input
                     type="range"

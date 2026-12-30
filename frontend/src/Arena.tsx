@@ -155,6 +155,7 @@ export function HowItWorks({ contextId }: { contextId?: string }) {
 import { useEffect, useMemo, useState } from "react";
 import { controlSession, contextSample, getSession, listSessions, startSession } from "./api";
 import { BoardCanvas } from "./BoardCanvas";
+import { IconPause, IconPlay, IconStep, IconStop } from "./icons";
 import { ProbBars } from "./ProbBars";
 import type { BoardDecision, ContextRecord, SessionRecord } from "./types";
 import { useSessionStream } from "./useSessionStream";
@@ -231,7 +232,7 @@ export function SessionLauncher({
         no task-specific training, just in-context learning from the context's labeled examples.
       </p>
       <button className="primary big" disabled={busy} onClick={() => launch({ n_boards: 4, policy: "assisted" })}>
-        {busy ? "Preparing context (KV cache)…" : "▶ Start demo — 4 boards, assisted"}
+        {busy ? "Preparing context (KV cache)…" : <><IconPlay /> Start demo — 4 boards, assisted</>}
       </button>
       {err && <div className="error">{err}</div>}
 
@@ -392,9 +393,9 @@ export function Arena({
           </div>
 
           <div className="controls">
-            <button onClick={() => ctrl("pause")} disabled={stream.status !== "running"}>⏸ Pause</button>
-            <button onClick={() => ctrl("resume")} disabled={stream.status !== "paused"}>▶ Resume</button>
-            <button onClick={() => ctrl("step")} disabled={stream.status !== "paused"}>⇥ Step</button>
+            <button onClick={() => ctrl("pause")} disabled={stream.status !== "running"}><IconPause /> Pause</button>
+            <button onClick={() => ctrl("resume")} disabled={stream.status !== "paused"}><IconPlay /> Resume</button>
+            <button onClick={() => ctrl("step")} disabled={stream.status !== "paused"}><IconStep /> Step</button>
             <span className="speed">
               <input
                 value={tpsInput} onChange={(e) => setTpsInput(e.target.value)}
@@ -402,7 +403,7 @@ export function Arena({
               />
               <button onClick={speed}>Set speed</button>
             </span>
-            <button className="danger" onClick={() => ctrl("stop")}>⏹ Stop</button>
+            <button className="danger" onClick={() => ctrl("stop")}><IconStop /> Stop</button>
             <a
               className="btn-link"
               href={`/api/v1/sessions/${sessionId}/episodes`}
