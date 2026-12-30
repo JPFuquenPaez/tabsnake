@@ -343,21 +343,27 @@ export function Arena({
     [stream.decisionTrail, focus],
   );
 
+  // control failures used to go to the console only — in the UI the buttons
+  // just looked dead. They render inline under the controls now.
+  const [ctrlErr, setCtrlErr] = useState("");
+
   async function ctrl(action: "pause" | "resume" | "step" | "stop") {
+    setCtrlErr("");
     try {
       await controlSession(sessionId, action);
     } catch (e) {
-      console.error(e);
+      setCtrlErr(e instanceof Error ? e.message : String(e));
     }
   }
 
   async function speed() {
     const tps = Number(tpsInput);
     if (!Number.isFinite(tps)) return;
+    setCtrlErr("");
     try {
       await controlSession(sessionId, "speed", Math.max(0.5, Math.min(20, tps)));
     } catch (e) {
-      console.error(e);
+      setCtrlErr(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -412,6 +418,7 @@ export function Arena({
               Episodes JSON ↗
             </a>
           </div>
+          {ctrlErr && <div className="error">{ctrlErr}</div>}
         </div>
 
         <div className="board-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>

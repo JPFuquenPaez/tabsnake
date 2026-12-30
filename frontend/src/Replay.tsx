@@ -81,6 +81,37 @@ export function ReplayBrowser({
     setShapErr("");
   }, [tickIdx, replay?.episode_id]);
 
+  // keyboard: space play/pause · ←/→ step · home first tick · esc close.
+  // Focused inputs (the scrubber slider) keep their native key behavior.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (!replay) return;
+      if (e.key === " ") {
+        e.preventDefault();
+        if (tickIdx < replay.ticks.length - 1) setPlaying((p) => !p);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPlaying(false);
+        setTickIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPlaying(false);
+        setTickIdx((i) => Math.min(replay.ticks.length - 1, i + 1));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setPlaying(false);
+        setTickIdx(0);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [replay, tickIdx, onClose]);
+
   async function loadReplay(ep: EpisodeRecord) {
     setErr("");
     try {
@@ -230,6 +261,9 @@ export function ReplayBrowser({
                   <span className="muted">
                     tick {tickIdx + 1}/{replay.ticks.length} · move {current?.move ?? "—"}
                   </span>
+                </div>
+                <div className="muted small">
+                  space play/pause · ← → step · home first tick · esc close
                 </div>
 
                 {/* per-tick decision — the stored record, not a re-run */}
