@@ -76,6 +76,12 @@ export interface MetricsSummary {
   uptime_seconds: number;
 }
 
+/** A representation alias: distinct states collapsed onto one feature row — different teacher labels. */
+export interface ContextAlias {
+  feature_hash: string;
+  moves: string[];
+}
+
 export interface ContextRecord {
   id: string;
   schema_version: string;
@@ -86,8 +92,15 @@ export interface ContextRecord {
   storage_uri: string;
   built_at: string;
   warnings: string[];
-  aliases: unknown[];
+  aliases: ContextAlias[];
   partitions: Record<string, number>;
+  /** Rules the teacher labels were generated under; null/absent on legacy contexts. */
+  rules_config?: {
+    width: number;
+    height: number;
+    step_limit: number;
+    wrap: boolean;
+  } | null;
   holdout_size: number;
   calibration_size: number;
   metrics: Record<string, unknown>;

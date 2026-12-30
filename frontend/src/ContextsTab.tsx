@@ -11,6 +11,7 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
   const [building, setBuilding] = useState(false);
   const [err, setErr] = useState("");
   const [cal, setCal] = useState<{ id: string; report: CalibrationReport } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   // build form
   const [nEpisodes, setNEpisodes] = useState(200);
@@ -64,8 +65,11 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
         <h3>Contexts</h3>
         <p className="muted">
           A context is the labeled example set TabICL imitates (teacher moves over simulated
-          episodes). 4-class budget allocation keeps the label balance honest; duplicates are
-          deduplicated. Building runs headless episode simulation — takes a minute or two.
+          episodes). Class budgeting keeps the label balance honest; same-row duplicates
+          collapse, while distinct states that land on one row with <i>different</i> teacher
+          labels are kept and flagged as representation aliases — the schema is lossy by
+          design, and the record says so. Building runs headless episode simulation — takes a
+          minute or two.
         </p>
         <div className="launch-grid">
           <label>
@@ -92,39 +96,121 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
 
       <div className="card">
         <h4>Available contexts</h4>
-        <table className="lb-table">
+        <table className="lb-table ctx-table">
           <thead>
             <tr>
               <th>id</th>
+              <th>rules</th>
               <th>strategy</th>
               <th>rows</th>
               <th>balance</th>
               <th>holdout</th>
               <th>calib</th>
-              <th>schema</th>
-              <th>device</th>
+              <th>flags</th>
               <th>built</th>
             </tr>
           </thead>
           <tbody>
-            {contexts.map((c) => (
-              <tr key={c.id}>
-                <td>{c.id.slice(0, 8)}</td>
-                <td>{c.strategy}</td>
-                <td className="num">{c.n_examples}</td>
-                <td className="muted small">
-                  {Object.entries(c.class_balance).map(([k, v]) => `${k}:${v}`).join(" ")}
-                </td>
-                <td className="num">{c.holdout_size}</td>
-                <td className="num">{c.calibration_size}</td>
-                <td>{c.schema_version}</td>
-                <td>{c.device || "—"}</td>
-                <td className="muted small">{c.built_at}</td>
-              </tr>
-            ))}
+            {contexts.map((c) => {
+              // legacy JSON records may predate a field — never crash on them
+              const warnings = c.warnings ?? [];
+              const aliases = c.aliases ?? [];
+              const partitions = c.partitions ?? {};
+              const open = openId === c.id;
+              return [
+                <tr
+                  key={c.id}
+                  className={open ? "sel" : ""}
+                  onClick={() => setOpenId(open ? null : c.id)}
+                >
+                  <td>{c.id.slice(0, 8)}</td>
+                  <td className="muted small">
+                    {c.rules_config ? (
+                      `${c.rules_config.width}×${c.rules_config.height}${c.rules_config.wrap ? " wrap" : ""}`
+                    ) : (
+                      <span title="legacy context — rules not recorded; treated as default 20×20">
+                        legacy
+                      </span>
+                    )}
+                  </td>
+                  <td>{c.strategy}</td>
+                  <td className="num">{c.n_examples}</td>
+                  <td className="muted small">
+                    {Object.entries(c.class_balance).map(([k, v]) => `${k}:${v}`).join(" ")}
+                  </td>
+                  <td className="num">{c.holdout_size}</td>
+                  <td className="num">{c.calibration_size}</td>
+                  <td>
+                    {warnings.length + aliases.length === 0 ? (
+                      <span className="muted">clean</span>
+                    ) : (
+                      <>
+                        {warnings.length > 0 && (
+                          <span className="chip warn-chip" title={warnings.join(" · ")}>
+                            {warnings.length} warning{warnings.length > 1 ? "s" : ""}
+                          </span>
+                        )}{" "}
+                        {aliases.length > 0 && (
+                          <span
+                            className="chip alias-chip"
+                            title="distinct states that collapse onto one feature row with different teacher labels — kept and flagged, never silently deduplicated"
+                          >
+                            {aliases.length} alias{aliases.length > 1 ? "es" : ""}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </td>
+                  <td className="muted small">{c.built_at}</td>
+                </tr>,
+                open && (
+                  <tr key={`${c.id}-detail`} className="ctx-detail-row">
+                    <td colSpan={9}>
+                      <div className="ctx-detail">
+                        <div>
+                          <b>partitions</b>{" "}
+                          {Object.entries(partitions).length
+                            ? Object.entries(partitions).map(([k, v]) => `${k}:${v}`).join(" · ")
+                            : "—"}
+                        </div>
+                        <div>
+                          <b>warnings</b> {warnings.length ? warnings.join(" · ") : "none"}
+                        </div>
+                        <div>
+                          <b>aliases</b>{" "}
+                          {aliases.length === 0 ? (
+                            "none"
+                          ) : (
+                            <>
+                              {aliases.length} row{aliases.length > 1 ? "s" : ""} where distinct
+                              states collapse onto one feature row with different teacher labels
+                              — e.g.{" "}
+                              {aliases.slice(0, 3).map((a) => (
+                                <code key={a.feature_hash}>
+                                  {a.feature_hash.slice(0, 8)} → {a.moves.join(" vs ")}
+                                </code>
+                              ))}
+                              {aliases.length > 3 ? ` (+${aliases.length - 3} more)` : ""}
+                            </>
+                          )}
+                        </div>
+                        <div className="muted small">
+                          schema {c.schema_version} · {c.n_features} features · checkpoint{" "}
+                          {c.checkpoint || "?"} · tabicl {c.tabicl_version || "?"} ·{" "}
+                          {c.device || "?"} · {c.storage_uri}
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                ),
+              ];
+            })}
           </tbody>
         </table>
         {!contexts.length && <div className="muted">no contexts yet</div>}
+        <div className="muted small">
+          click a row for partitions, warnings, aliases and provenance
+        </div>
       </div>
 
       <div className="card">
