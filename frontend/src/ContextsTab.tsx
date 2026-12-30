@@ -235,6 +235,17 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
               Move-level accuracy vs teacher:{" "}
               <b>{(cal.report.accuracy_vs_teacher * 100).toFixed(2)}%</b> over {cal.report.n} states
             </div>
+            <div className="cal-summary cal-stats">
+              <span title="expected calibration error — confidence-weighted gap between claimed confidence and hit rate (10 buckets)">
+                ECE <b>{cal.report.ece.toFixed(4)}</b>
+              </span>
+              <span title="multiclass Brier score over all four class probabilities — 0 is perfect, punishes confident mistakes">
+                Brier <b>{cal.report.brier.toFixed(4)}</b>
+              </span>
+              <span title="mean −ln P(teacher's move) — punishes confident mistakes hardest">
+                log-loss <b>{cal.report.log_loss.toFixed(4)}</b>
+              </span>
+            </div>
             <div className="cal-curve">
               {cal.report.reliability_curve.map((b) => (
                 <div key={b.bucket} className="cal-bar" title={`bucket ${b.bucket}: ${b.n} states`}>
@@ -254,6 +265,22 @@ export function ContextsTab({ onChanged }: { onChanged: () => void }) {
             </div>
             <div className="muted small">
               bar = empirical accuracy per confidence bucket · tick = ideal (confidence = accuracy)
+            </div>
+            <div className="rc-curve" role="img" aria-label="risk versus coverage">
+              {cal.report.risk_coverage.map((p) => (
+                <div
+                  key={p.coverage}
+                  className="rc-col"
+                  title={`act on the top ${(p.coverage * 100).toFixed(0)}% most confident states (abstain below ${(p.threshold * 100).toFixed(0)}% confidence) → wrong on ${(p.risk * 100).toFixed(1)}% of them`}
+                >
+                  <div className="rc-bar" style={{ height: `${Math.max(p.risk * 100, 1.5)}%` }} />
+                </div>
+              ))}
+            </div>
+            <div className="muted small">
+              risk-coverage: act only on the most confident states (left) → fewer but safer
+              moves; act on everything (right) → risk = 1 − accuracy. This is the curve the
+              abstention-threshold dial rides along.
             </div>
           </div>
         )}

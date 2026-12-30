@@ -779,6 +779,42 @@ select:focus {
   background: var(--warn);
 }
 
+.cal-stats {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.cal-stats b {
+  margin-left: 4px;
+}
+
+/* risk-coverage: bars grow as coverage expands — the abstention dial's
+   trade-off, one point per 5% coverage band */
+.rc-curve {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 56px;
+  margin: 12px 0 6px;
+}
+
+.rc-col {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  background: #0a0f1c;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.rc-bar {
+  width: 100%;
+  background: var(--accent-2);
+  opacity: 0.85;
+}
+
 /* monitoring */
 
 .session-metrics {

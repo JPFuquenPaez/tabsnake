@@ -186,6 +186,10 @@ export interface CalibrationReport {
   target: string;
   accuracy_vs_teacher: number;
   reliability_curve: { bucket: string; mean_confidence: number; accuracy: number; n: number }[];
+  ece: number;
+  brier: number;
+  log_loss: number;
+  risk_coverage: { coverage: number; risk: number; threshold: number }[];
   n: number;
 }
 

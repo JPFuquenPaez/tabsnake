@@ -769,17 +769,21 @@ async def calibration(
     def _compute() -> dict:
         proba = np.asarray(warm.estimator.predict_proba(Xcal))
         order = [str(c) for c in warm.estimator.classes_]
+        class_index = {c: i for i, c in enumerate(order)}
         preds = [order[i] for i in proba.argmax(axis=1)]
         true = [MOVES[i] for i in ycal]
+        n = len(true)
+        hits = [1.0 if p == t else 0.0 for p, t in zip(preds, true)]
+        confs = [float(row.max()) for row in proba]
+
         # Reliability buckets by predicted confidence. bucket is the bin's
         # LOWER BOUND (floor(conf*10)); mean_confidence is the mean of the
         # confidences actually in that bin — not the label.
         buckets: dict[str, list[tuple[float, float]]] = {}
-        for p, t, pr_row in zip(preds, true, proba):
-            conf = float(pr_row.max())
+        for conf, hit in zip(confs, hits):
             bucket = f"{int(conf * 10) / 10:.1f}"
             buckets.setdefault(bucket, [])
-            buckets[bucket].append((conf, 1.0 if p == t else 0.0))
+            buckets[bucket].append((conf, hit))
         curve = [
             {
                 "bucket": b,
@@ -789,8 +793,53 @@ async def calibration(
             }
             for b, v in sorted(buckets.items())
         ]
-        acc = sum(1 for p, t in zip(preds, true) if p == t) / len(true)
-        return {"accuracy_vs_teacher": acc, "reliability_curve": curve, "n": len(true)}
+        # ECE — the reliability curve collapsed to one number: the
+        # confidence-weighted gap between claimed confidence and hit rate.
+        ece = sum(
+            (len(v) / n)
+            * abs(
+                sum(h for _, h in v) / len(v) - sum(c for c, _ in v) / len(v)
+            )
+            for v in buckets.values()
+        )
+        # Multiclass Brier + log-loss on the full probability rows (not just
+        # the argmax): every class's probability is scored against the
+        # teacher's one-hot label.
+        true_idx = np.asarray([class_index[str(MOVES[y])] for y in ycal])
+        one_hot = np.zeros_like(proba)
+        one_hot[np.arange(n), true_idx] = 1.0
+        brier = float(((proba - one_hot) ** 2).sum(axis=1).mean())
+        p_true = np.clip(proba[np.arange(n), true_idx], 1e-12, None)
+        log_loss = float(-np.log(p_true).mean())
+        # Risk-coverage: if the agent abstained below a confidence cutoff,
+        # how often would it be wrong when it DOES act? One point per 5%
+        # coverage band, most-confident first — the abstention dial's
+        # trade-off curve.
+        desc = sorted(range(n), key=lambda i: confs[i], reverse=True)
+        risk_coverage = []
+        seen_k: set[int] = set()
+        for step in range(1, 21):
+            k = min(n, max(1, (step * n + 19) // 20))
+            if k in seen_k:
+                continue
+            seen_k.add(k)
+            risk_coverage.append(
+                {
+                    "coverage": k / n,
+                    "risk": 1.0 - sum(hits[i] for i in desc[:k]) / k,
+                    "threshold": confs[desc[k - 1]],
+                }
+            )
+        acc = sum(hits) / n
+        return {
+            "accuracy_vs_teacher": acc,
+            "reliability_curve": curve,
+            "ece": ece,
+            "brier": brier,
+            "log_loss": log_loss,
+            "risk_coverage": risk_coverage,
+            "n": n,
+        }
 
     report = await run_model_call(_compute)
     return {"context_id": ctx_id, "target": "teacher-label", **report}

@@ -94,6 +94,41 @@ class TestCalibration:
         assert report["n"] == 3
         assert report["target"] == "teacher-label"
 
+    async def test_scalar_calibration_metrics(self, api):
+        """ECE / Brier / log-loss on the fixture, computed by hand.
+
+        Rows: argmax (0.72 → hit), (0.76 → miss, true 0.07), (0.95 → hit).
+        ECE   = 2/3·|0.5 − 0.74| + 1/3·|1.0 − 0.95| = 0.16 + 0.0167
+        Brier = mean over rows of Σ_k (p_k − y_k)²
+              = (0.1046 + 1.4574 + 0.0038) / 3 ≈ 0.52193
+              (row 1 is wrong AND confident — the score that punishes it)
+        LogLoss = −mean ln p_true = −(ln0.72 + ln0.07 + ln0.95)/3 ≈ 1.01302
+        """
+        resp = await api.post(f"/api/v1/contexts/{CTX_ID}/calibration")
+        assert resp.status_code == 200, resp.text
+        r = resp.json()
+        assert r["ece"] == pytest.approx(0.1766667, abs=1e-5)
+        assert r["brier"] == pytest.approx(0.5219333, abs=1e-5)
+        assert r["log_loss"] == pytest.approx(1.0130191, abs=1e-5)
+
+    async def test_risk_coverage_curve(self, api):
+        """Sorted most-confident first, one point per 5% coverage band.
+
+        Fixture confidence/hit order: 0.95 hit, 0.76 miss, 0.72 hit —
+        k=1: risk 0 at threshold 0.95 · k=2: risk 1/2 at 0.76 ·
+        k=3: risk 1/3 (== 1 − accuracy) at full coverage."""
+        resp = await api.post(f"/api/v1/contexts/{CTX_ID}/calibration")
+        assert resp.status_code == 200, resp.text
+        pts = resp.json()["risk_coverage"]
+        assert [(p["coverage"], p["risk"], p["threshold"]) for p in pts] == [
+            (pytest.approx(1 / 3), pytest.approx(0.0), pytest.approx(0.95)),
+            (pytest.approx(2 / 3), pytest.approx(0.5), pytest.approx(0.76)),
+            (pytest.approx(1.0), pytest.approx(1 / 3), pytest.approx(0.72)),
+        ]
+        # the last point's risk is exactly 1 − accuracy: full coverage
+        # means no abstention at all
+        assert pts[-1]["risk"] == pytest.approx(1 - resp.json()["accuracy_vs_teacher"])
+
     async def test_unknown_config_is_a_409_not_an_error(self, api):
         resp = await api.post("/api/v1/contexts/ctx-other/calibration")
         assert resp.status_code == 409
